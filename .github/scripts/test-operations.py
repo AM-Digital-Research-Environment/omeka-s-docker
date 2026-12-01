@@ -84,6 +84,19 @@ esac
         return subprocess.run([BASH, "scripts/" + name, *args], cwd=self.root,
                               env=self.env, input=input, text=True, capture_output=True, timeout=20)
 
+    def test_install_scripts_never_write_options_to_the_manifest(self):
+        for script, manifest in (("install-module.sh", "extra-modules.txt"),
+                                 ("install-theme.sh", "extra-themes.txt")):
+            (self.root / "scripts/rebuild-code.sh").write_text("#!/bin/bash\nexit 93\n")
+            for args, code in ((["--help"], 0), (["-h"], 0), (["--force"], 2),
+                               (["gh:owner/repo", "--force"], 2)):
+                result = self.run_script(script, *args)
+                self.assertEqual(result.returncode, code, (script, args, result.stdout + result.stderr))
+                if code == 0:
+                    self.assertIn("Usage:", result.stdout)
+                self.assertEqual((self.root / "_docker" / manifest).read_text(), "", (script, args))
+            self.assertFalse(self.log.exists())
+
     def archive(self):
         backup = self.root / "backup"
         backup.mkdir()
