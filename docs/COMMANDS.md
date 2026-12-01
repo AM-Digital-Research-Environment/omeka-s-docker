@@ -142,8 +142,18 @@ docker system df
 ## Keeping things up to date
 
 ```bash
-# Newer database and search engine images
-docker compose pull
+# Newer MySQL: db is built from _docker/mysql, so `docker compose pull` skips
+# it. Back up first; recreating db restarts the database briefly.
+bash scripts/backup.sh
+docker compose build --pull db
+docker compose up -d --no-deps db
+
+# Newer Typesense (search profile): built from _docker/typesense, same way
+docker compose build --pull typesense
+docker compose up -d --no-deps typesense
+
+# Newer Caddy (compose.tls.yml only; the one pulled image)
+docker compose pull caddy && docker compose up -d caddy
 
 # Newer PHP and web server base images, then rebuild
 bash scripts/rebuild-code.sh --pull
