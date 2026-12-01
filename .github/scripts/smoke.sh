@@ -488,7 +488,8 @@ log "Checking baked modules..."
 if [[ "$variant" == "amira" ]]; then
     docker compose exec -T php test -d /var/www/html/modules/DRESearch
     docker compose exec -T web test -d /var/www/html/modules/DRESearch
-    # Vendored via LOCAL_THEMES_DIR; the directory name must survive the build
+    # Declared in deploy/amira/themes.txt (EXTRA_THEMES_FILE); the directory
+    # name must survive the build
     # because the site rows select the theme by it.
     docker compose exec -T php test -d /var/www/html/themes/DRE-theme
     docker compose exec -T web test -d /var/www/html/themes/DRE-theme

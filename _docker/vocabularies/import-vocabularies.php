@@ -38,7 +38,7 @@ $rdfImporter = $services->get('Omeka\RdfImporter');
 // entries with `file` relative to the manifest. The base image bakes
 // vocabularies.json (generic vocabularies); deployment overlays can bind-mount
 // additional manifest + ontology pairs into the same directory (e.g.
-// compose.amira.yml adds dre.json + dre.owl).
+// compose.amira.yml adds dre.json + dre.rdf).
 $vocabularies = [];
 $manifests = glob($vocabDir . '/*.json') ?: [];
 sort($manifests);

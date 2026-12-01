@@ -237,7 +237,7 @@ Design and decisions:
 - **Private data only in memory.** The cache is a tmpfs, owner-only, gone when
   the container stops. There is no volume and nothing to back up.
 - **Hardened like `amira-mcp`**: read-only root filesystem, every capability
-  dropped, no privilege escalation, a quarter CPU and a 512M ceiling. CI
+  dropped, no privilege escalation, a quarter CPU and a 640M ceiling. CI
   asserts all of this, and that the service is absent without the profile
   ([`check-compose.py`](../../.github/scripts/check-compose.py)).
 
@@ -583,7 +583,8 @@ To adapt this pattern for another deployment:
      `/etc/nginx/templates/extra-locations/`
    - your modules → `build.args.EXTRA_MODULES_FILE: deploy/<name>/modules.txt`
    - your themes → `build.args.EXTRA_THEMES_FILE: deploy/<name>/themes.txt`
-   - your vocabularies → mount the `.owl` and `.json` pair into
+   - your vocabularies → mount the ontology file (`.rdf`, `.owl`, …) and its
+     `.json` manifest into
      `/usr/local/share/omeka-vocabs/`
 3. Switch it on with `COMPOSE_FILE=docker-compose.yml:compose.<name>.yml` in
    `.env`.
