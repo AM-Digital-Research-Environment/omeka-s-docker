@@ -476,6 +476,11 @@ if [[ "$variant" == "amira" ]]; then
     curl -fsS "$url/ontology/dre.ttl" | grep -F '<https://data.africamultiple.uni-bayreuth.de/ontology/dre#>'
     # Only the four generated documents are served from that directory.
     [[ "$(probe "$url/ontology/dre.json")" == "404" ]]
+    # The legacy trailing-slash URI redirects relatively: an absolute
+    # Location would say http:// (nginx itself listens on plain HTTP).
+    redirect=$(curl -sS -D - -o /dev/null "$url/ontology/dre/")
+    grep -q '^HTTP/[0-9.]* 301' <<< "$redirect"
+    grep -qi '^location: /ontology/dre\s*$' <<< "$redirect"
     echo "    /ontology/dre negotiates HTML, Turtle, RDF/XML and JSON-LD"
 fi
 
