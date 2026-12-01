@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compare the amira-mcp release pinned in compose.amira.yml against the latest
 # published upstream release, and open (or refresh) a single tracking issue
-# whenever the pin is behind.
+# whenever the pin is behind; close it once the pin is current again.
 #
 # Dependabot cannot watch this pin: it lives inside a build-context git URL
 # rather than an `image:` tag, and no Dependabot ecosystem parses that. This
@@ -30,8 +30,19 @@ if [[ ! "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 
 echo "pinned=${pinned} latest=${latest}"
+
+# List and filter rather than using `gh issue list --search`: the search index
+# lags behind issue creation, which would let duplicates through.
+existing="$(gh issue list --state open --limit 100 --json number,title \
+    -q "[.[] | select(.title | startswith(\"${TITLE_PREFIX}\"))] | .[0].number // empty")"
+
 if [[ "$pinned" == "$latest" ]]; then
     echo "amira-mcp is on the latest release."
+    # Like the sibling checks, close the tracking issue once the pin catches up.
+    if [[ -n "$existing" ]]; then
+        gh issue close "$existing" --comment "\`compose.amira.yml\` now pins ${pinned}, the latest release."
+        echo "Closed issue #${existing}."
+    fi
     exit 0
 fi
 
@@ -57,11 +68,6 @@ single source of truth that this check reads.
 Upstream release: https://github.com/${UPSTREAM}/releases/tag/${latest}
 EOF
 )"
-
-# List and filter rather than using `gh issue list --search`: the search index
-# lags behind issue creation, which would let duplicates through.
-existing="$(gh issue list --state open --limit 100 --json number,title \
-    -q "[.[] | select(.title | startswith(\"${TITLE_PREFIX}\"))] | .[0].number // empty")"
 
 # ISSUE_ASSIGNEE (optional) is assigned so they get a notification.
 create_args=()
