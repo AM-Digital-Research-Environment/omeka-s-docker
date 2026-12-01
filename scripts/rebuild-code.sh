@@ -70,7 +70,19 @@ if [[ "$start" != true ]]; then
 fi
 
 echo "Replacing application containers while preserving database and media volumes..."
+web_before="$(docker compose ps -q web 2>/dev/null || true)"
 docker compose up -d php web
+# Compose recreates web only when its image or service definition changed. Its
+# configuration is mostly mounted templates (nginx.conf, the overlays'
+# location files) that the entrypoint renders at start, so an edit to one
+# alone left nginx running the old configuration. Restart a web container
+# that survived the `up` so the rendered configuration always matches the
+# checkout.
+web_after="$(docker compose ps -q web)"
+if [[ -n "$web_before" && "$web_before" == "$web_after" ]]; then
+    echo "Restarting web to apply its mounted configuration..."
+    docker compose restart web
+fi
 
 deadline=$((SECONDS + 600))
 for service in php web; do
