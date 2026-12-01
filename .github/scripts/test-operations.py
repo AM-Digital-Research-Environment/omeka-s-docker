@@ -787,7 +787,12 @@ exec env "${envs[@]}" sh -eu -c "$script"
         gz = self.base / "old dump.sql.gz"
         gz.write_bytes(gzip.compress(self.dump.read_bytes()))
         self.dump = gz
-        result = self.run_import("--files", str(files_archive))
+        modules_archive = self.base / "modules backup.tar.gz"
+        subprocess.run(["tar", "czf", str(modules_archive), "-C", str(self.old), "modules"], check=True)
+        themes_archive = self.base / "themes backup.tar.gz"
+        subprocess.run(["tar", "czf", str(themes_archive), "-C", str(self.old), "themes"], check=True)
+        result = self.run_import("--files", str(files_archive), "--modules", str(modules_archive),
+                                 "--themes", str(themes_archive))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.output / "omeka_db.sql").read_text(), self.sql())
         listing = subprocess.run(["tar", "tzf", str(self.output / "omeka_media.tar.gz")],
@@ -795,6 +800,13 @@ exec env "${envs[@]}" sh -eu -c "$script"
         self.assertIn("./original/photo one.jpg", listing)
         self.assertFalse(any("files/" in n for n in listing), listing)
         self.assertFalse((self.output / ".import-staging").exists())
+        # Nested extension archives (`tar czf modules.tar.gz modules`) are
+        # repacked with the extensions at the root, as restore.sh expects.
+        for name, ini in (("modules", "Mapping/config/module.ini"), ("themes", "default/config/theme.ini")):
+            listing = subprocess.run(["tar", "tzf", str(self.output / f"omeka_{name}.tar.gz")],
+                                     check=True, capture_output=True, text=True).stdout.splitlines()
+            self.assertIn(f"./{ini}", listing)
+            self.assertFalse(any(n.startswith(f"./{name}/") for n in listing), listing)
         # No --config: the template default is used, as restore.sh requires one.
         self.assertEqual((self.output / "local.config.php").read_text(),
                          (self.root / "_docker/local.config.php").read_text())

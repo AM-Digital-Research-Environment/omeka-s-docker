@@ -576,22 +576,30 @@ else
 fi
 
 # --- 5. Modules and themes -----------------------------------------------------
-# Prints the names of the module/theme directories in a source. For archives,
-# also sets <VAR>_PREFIX to the path of that directory inside the archive.
-EXT_PREFIX=""
-list_extensions() {
+# extension_prefix <kind> <src> <ini>: for an archive source, prints the path
+# of the directory holding the extensions inside the archive ("" when they
+# sit at its top level, as for a directory source). A function of its own,
+# called through $(...): list_extensions runs in a process substitution, so
+# any variable it set would be lost before the caller could read it.
+extension_prefix() {
     local kind="$1" src="$2" ini="$3" listing
-    EXT_PREFIX=""
+    [[ "$kind" != dir ]] || return 0
+    listing="$(archive_list "$kind" "$src")" || die "Could not read archive $src"
+    awk -v ini="$ini" '$0 ~ "(^|/)[^/]+/config/" ini "$" {
+            p = $0; sub("[^/]+/config/" ini "$", "", p); print length(p) "\t" p }' <<< "$listing" \
+        | sort -n | sed -n '1s/^[0-9]*\t//p'
+}
+# Prints the names of the module/theme directories in a source.
+list_extensions() {
+    local kind="$1" src="$2" ini="$3" listing prefix
     if [[ "$kind" == dir ]]; then
         [[ ! -f "$src/config/$ini" ]] || die "$src is a single extension; pass the directory that contains it."
         find "$src" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' | sort
         return
     fi
     listing="$(archive_list "$kind" "$src")" || die "Could not read archive $src"
-    EXT_PREFIX="$(awk -v ini="$ini" '$0 ~ "(^|/)[^/]+/config/" ini "$" {
-            p = $0; sub("[^/]+/config/" ini "$", "", p); print length(p) "\t" p }' <<< "$listing" \
-        | sort -n | sed -n '1s/^[0-9]*\t//p')"
-    awk -v p="$EXT_PREFIX" 'index($0, p) == 1 { r = substr($0, length(p) + 1); sub(/\/.*$/, "", r)
+    prefix="$(extension_prefix "$kind" "$src" "$ini")"
+    awk -v p="$prefix" 'index($0, p) == 1 { r = substr($0, length(p) + 1); sub(/\/.*$/, "", r)
         if (r != "" && r !~ /^\./) print r }' <<< "$listing" | sort -u
 }
 module_version() {
@@ -615,7 +623,7 @@ log "Modules"
 if [[ -n "$MODULES_SRC" ]]; then
     MODULES_KIND="$(source_kind "$MODULES_SRC")"
     mapfile -t OLD_MODULES < <(list_extensions "$MODULES_KIND" "$MODULES_SRC" module.ini)
-    MODULES_PREFIX="$EXT_PREFIX"
+    MODULES_PREFIX="$(extension_prefix "$MODULES_KIND" "$MODULES_SRC" module.ini)"
     only_old=() both=() only_stack=()
     for m in "${OLD_MODULES[@]}"; do
         label="$m"
@@ -650,7 +658,7 @@ log "Themes"
 if [[ -n "$THEMES_SRC" ]]; then
     THEMES_KIND="$(source_kind "$THEMES_SRC")"
     mapfile -t OLD_THEMES < <(list_extensions "$THEMES_KIND" "$THEMES_SRC" theme.ini)
-    THEMES_PREFIX="$EXT_PREFIX"
+    THEMES_PREFIX="$(extension_prefix "$THEMES_KIND" "$THEMES_SRC" theme.ini)"
     info "${#OLD_THEMES[@]} theme(s) will be restored onto the themes volume: ${OLD_THEMES[*]:-none}"
     in_list default "${OLD_THEMES[@]}" \
         || warn "The old themes do not include Omeka's 'default' theme; the archive replaces the volume."
