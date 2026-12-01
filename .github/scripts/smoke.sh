@@ -476,6 +476,11 @@ if [[ "$variant" == "amira" ]]; then
     curl -fsS "$url/ontology/dre.ttl" | grep -F '<https://data.africamultiple.uni-bayreuth.de/ontology/dre#>'
     # Only the four generated documents are served from that directory.
     [[ "$(probe "$url/ontology/dre.json")" == "404" ]]
+    # The legacy trailing-slash URI redirects relatively: an absolute
+    # Location would say http:// (nginx itself listens on plain HTTP).
+    redirect=$(curl -sS -D - -o /dev/null "$url/ontology/dre/")
+    grep -q '^HTTP/[0-9.]* 301' <<< "$redirect"
+    grep -qi '^location: /ontology/dre\s*$' <<< "$redirect"
     echo "    /ontology/dre negotiates HTML, Turtle, RDF/XML and JSON-LD"
 fi
 
@@ -483,7 +488,8 @@ log "Checking baked modules..."
 if [[ "$variant" == "amira" ]]; then
     docker compose exec -T php test -d /var/www/html/modules/DRESearch
     docker compose exec -T web test -d /var/www/html/modules/DRESearch
-    # Vendored via LOCAL_THEMES_DIR; the directory name must survive the build
+    # Declared in deploy/amira/themes.txt (EXTRA_THEMES_FILE); the directory
+    # name must survive the build
     # because the site rows select the theme by it.
     docker compose exec -T php test -d /var/www/html/themes/DRE-theme
     docker compose exec -T web test -d /var/www/html/themes/DRE-theme

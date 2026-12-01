@@ -31,7 +31,13 @@ cd "$script_dir/.."
 manifest="_docker/extra-themes.txt"
 
 [[ ${1:-} == list ]] && { grep -Ev '^[[:space:]]*(#|$)' "$manifest" || true; exit 0; }
+case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+    -*) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+esac
 [[ $# -ge 1 && $# -le 2 ]] || { usage >&2; exit 2; }
+# Nothing that looks like an option may reach the manifest.
+[[ "${2:-}" != -* ]] || { echo "Unknown option: $2" >&2; usage >&2; exit 2; }
 
 uri="$1"
 ref="${2:-}"

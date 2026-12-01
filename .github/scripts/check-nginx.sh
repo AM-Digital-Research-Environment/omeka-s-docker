@@ -21,6 +21,9 @@
 #                  a trusted proxy names by X-Forwarded-For get their own
 #                  budget, limited requests still reach index.php and keep the
 #                  deny rules, and the access log stays redacted;
+#   every variant  the /login rate limit: always on, past a burst of 3 it
+#                  answers 429 for /login, /login/ and /login/x.css alike,
+#                  but not for /admin/login or other paths;
 #   amira          with no curator service, /curator/mcp answers 502 and nginx
 #                  still starts; with a stand-in upstream it proxies to /mcp
 #                  with Authorization passed through, X-Forwarded-For
@@ -388,7 +391,7 @@ for path in /api /api/ /api/items/1 /api-local /api-local/resource_templates/1 /
         || fail "$path -> $code, expected 429 once the budget is spent"
 done
 for probe in "/s/probe/page/about|502" "/api-context|502" "/apix|502" \
-    "/admin/login|502" "/application/asset/css/style.css|200"; do
+    "/login|502" "/application/asset/css/style.css|200"; do
     IFS='|' read -r path expected <<< "$probe"
     code="$(request_in "$web_api" "http://127.0.0.1$path")"
     [[ "$code" == "$expected" ]] && echo "    ok  $path not limited ($code)" \
@@ -416,6 +419,31 @@ else
     fail "no redacted 429 line for the burst in the access log"
 fi
 docker rm -f "$web_api" >/dev/null
+
+echo "==> /login rate limit"
+# Always on: 5r/m with burst=3 nodelay, so 1 + 3 requests reach index.php and
+# the rest answer 429. Omeka routes /login(/.*)?, so a trailing slash or a
+# static-looking suffix must hit the same budget; /admin/login is not a login
+# route (Omeka only redirects it) and is not limited.
+codes="$(burst_codes "$web" 8 http://127.0.0.1/login)"
+passed="$(grep -c '^502$' <<< "$codes" || true)"
+limited="$(grep -c '^429$' <<< "$codes" || true)"
+if [[ "$passed" == "4" && "$limited" == "4" ]]; then
+    echo "    ok  burst of 3 + 1 reached index.php (502 without php), the other 4 -> 429"
+else
+    fail "expected 4 x 502 then 4 x 429 for /login, got: $(sort <<< "$codes" | uniq -c | tr '\n' ' ')"
+fi
+for path in /login/ /login/x.css /login?redirect_url=/admin; do
+    code="$(request_in "$web" "http://127.0.0.1$path")"
+    [[ "$code" == "429" ]] && echo "    ok  $path -> 429 once the budget is spent" \
+        || fail "$path -> $code, expected 429 once the budget is spent"
+done
+for probe in "/admin/login|502" "/loginx|502" "/s/probe/page/login|502"; do
+    IFS='|' read -r path expected <<< "$probe"
+    code="$(request_in "$web" "http://127.0.0.1$path")"
+    [[ "$code" == "$expected" ]] && echo "    ok  $path not limited ($code)" \
+        || fail "$path -> $code, expected $expected (not rate-limited)"
+done
 
 if [[ "$variant" == "amira" ]]; then
     echo "==> /curator/mcp with no curator service"

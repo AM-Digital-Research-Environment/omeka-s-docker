@@ -84,6 +84,19 @@ esac
         return subprocess.run([BASH, "scripts/" + name, *args], cwd=self.root,
                               env=self.env, input=input, text=True, capture_output=True, timeout=20)
 
+    def test_install_scripts_never_write_options_to_the_manifest(self):
+        for script, manifest in (("install-module.sh", "extra-modules.txt"),
+                                 ("install-theme.sh", "extra-themes.txt")):
+            (self.root / "scripts/rebuild-code.sh").write_text("#!/bin/bash\nexit 93\n")
+            for args, code in ((["--help"], 0), (["-h"], 0), (["--force"], 2),
+                               (["gh:owner/repo", "--force"], 2)):
+                result = self.run_script(script, *args)
+                self.assertEqual(result.returncode, code, (script, args, result.stdout + result.stderr))
+                if code == 0:
+                    self.assertIn("Usage:", result.stdout)
+                self.assertEqual((self.root / "_docker" / manifest).read_text(), "", (script, args))
+            self.assertFalse(self.log.exists())
+
     def archive(self):
         backup = self.root / "backup"
         backup.mkdir()
@@ -787,7 +800,12 @@ exec env "${envs[@]}" sh -eu -c "$script"
         gz = self.base / "old dump.sql.gz"
         gz.write_bytes(gzip.compress(self.dump.read_bytes()))
         self.dump = gz
-        result = self.run_import("--files", str(files_archive))
+        modules_archive = self.base / "modules backup.tar.gz"
+        subprocess.run(["tar", "czf", str(modules_archive), "-C", str(self.old), "modules"], check=True)
+        themes_archive = self.base / "themes backup.tar.gz"
+        subprocess.run(["tar", "czf", str(themes_archive), "-C", str(self.old), "themes"], check=True)
+        result = self.run_import("--files", str(files_archive), "--modules", str(modules_archive),
+                                 "--themes", str(themes_archive))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.output / "omeka_db.sql").read_text(), self.sql())
         listing = subprocess.run(["tar", "tzf", str(self.output / "omeka_media.tar.gz")],
@@ -795,6 +813,13 @@ exec env "${envs[@]}" sh -eu -c "$script"
         self.assertIn("./original/photo one.jpg", listing)
         self.assertFalse(any("files/" in n for n in listing), listing)
         self.assertFalse((self.output / ".import-staging").exists())
+        # Nested extension archives (`tar czf modules.tar.gz modules`) are
+        # repacked with the extensions at the root, as restore.sh expects.
+        for name, ini in (("modules", "Mapping/config/module.ini"), ("themes", "default/config/theme.ini")):
+            listing = subprocess.run(["tar", "tzf", str(self.output / f"omeka_{name}.tar.gz")],
+                                     check=True, capture_output=True, text=True).stdout.splitlines()
+            self.assertIn(f"./{ini}", listing)
+            self.assertFalse(any(n.startswith(f"./{name}/") for n in listing), listing)
         # No --config: the template default is used, as restore.sh requires one.
         self.assertEqual((self.output / "local.config.php").read_text(),
                          (self.root / "_docker/local.config.php").read_text())

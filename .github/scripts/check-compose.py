@@ -659,8 +659,9 @@ if is_curator:
     )
     require(bool(limits(curator).get("memory")), "amira-mcp-curator must have a memory limit")
     check_node_heap("amira-mcp-curator")
-    # Same code as amira-mcp, at a ref of its own until curator mode is
-    # released: a branch or commit is allowed here, unlike for amira-mcp.
+    # Same code as amira-mcp, at a ref of its own (AMIRA_MCP_CURATOR_VERSION,
+    # v1.36.0 or later): a branch or commit is allowed here, unlike for
+    # amira-mcp.
     curator_repo, _, curator_ref = str(curator.get("build", {}).get("context", "")).partition("#")
     require(
         curator_repo == mcp_context.partition("#")[0] and bool(curator_ref),

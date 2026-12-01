@@ -187,9 +187,16 @@ You then confirm Omeka's database upgrade in the admin interface.
 **PHP, nginx, MySQL**:
 
 ```bash
-docker compose pull                    # newer database and search images
+bash scripts/backup.sh
+docker compose build --pull db         # newer MySQL (built from _docker/mysql)
+docker compose up -d --no-deps db      # short database restart
 bash scripts/rebuild-code.sh --pull    # newer PHP and web server images
 ```
+
+`db` and `typesense` are built locally, so `docker compose pull` never updates
+them. With the `search` profile on, build and restart `typesense` the same way.
+With `compose.tls.yml`, `docker compose pull caddy && docker compose up -d caddy`
+updates Caddy.
 
 **Knowing when to update**: the repository watches this for you.
 

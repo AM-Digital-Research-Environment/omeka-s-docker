@@ -100,6 +100,17 @@ RUN chown -R www-data:www-data "$OMEKA_ROOT" \
 
 USER www-data
 
+# Composer's default cache dir is $HOME/.composer (= /var/www/.composer), which
+# is root-owned and unwritable by www-data, so composer would run cacheless,
+# re-download all package metadata on every run, and intermittent truncated
+# fetches surface as bogus dependency conflicts. Redirect it to the
+# www-data-owned /var/www/.cache created just above. Set here, before the
+# first build-time Composer run: omeka-s-cli's module:download runs composer
+# install for modules that ship a composer.lock without vendor/, and the
+# vendoring step below runs it directly. At runtime /var/www/.cache is a tmpfs
+# (docker-compose.yml), so the live update scripts use it too.
+ENV COMPOSER_CACHE_DIR=/var/www/.cache/composer
+
 WORKDIR /var/www/html
 
 COPY --from=toolfetcher --chmod=0755 /omeka-s-cli.phar /usr/local/bin/omeka-s-cli
@@ -157,7 +168,9 @@ RUN echo "Asset refresh token: ${OMEKA_ASSET_REFRESH}" \
             gh:Daniel-KM/Omeka-S-module-Mirador; do \
             omeka-s-cli module:download --base-path "$OMEKA_ROOT" --force "$mod"; \
         done; \
-    fi
+    fi \
+    # Composer's cache served this layer's runs; it is not image content.
+    && rm -rf /var/www/.cache/composer
 
 # Local source directories are the deterministic escape hatch for private or
 # migrated extensions. Each directory replaces a same-named downloaded module
@@ -257,7 +270,8 @@ RUN shopt -s nullglob \
         composer update "$package" --with "$floor" \
             --working-dir "$module_dir" --no-dev --no-interaction \
             --prefer-dist --optimize-autoloader || exit 1; \
-    done < /tmp/vendor-security-floors.txt
+    done < /tmp/vendor-security-floors.txt \
+    && rm -rf /var/www/.cache/composer
 
 # Persist PHP sessions on a dedicated volume (mounted in docker-compose.yml)
 # instead of the default tmpfs /tmp, so container restarts/recreates no longer
@@ -388,15 +402,6 @@ USER www-data
 COPY --chown=www-data:www-data _docker/vocabularies/ /usr/local/share/omeka-vocabs/
 
 COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/
-
-# Composer's default cache dir is $HOME/.composer (= /var/www/.composer), which
-# is root-owned and unwritable by www-data — so composer would run cacheless,
-# re-download all package metadata on every run, and intermittent truncated
-# fetches surface as bogus dependency conflicts. Redirect it to the
-# www-data-owned /var/www/.cache created during the chown step above. Placed
-# here (after the omeka-s-cli download layers) so toggling it never busts the
-# expensive core/module/theme download cache.
-ENV COMPOSER_CACHE_DIR=/var/www/.cache/composer
 
 ENTRYPOINT ["docker-entrypoint.sh"]
 
