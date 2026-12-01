@@ -84,6 +84,32 @@ esac
         return subprocess.run([BASH, "scripts/" + name, *args], cwd=self.root,
                               env=self.env, input=input, text=True, capture_output=True, timeout=20)
 
+    def rebuild_code(self, web_before, web_after):
+        self.write_executable("docker", '''#!/bin/bash
+printf '%s\\n' "$*" >> "$TEST_LOG"
+case "$*" in
+  'compose version'|'compose build php web'|'compose up -d php web'|'compose restart web') exit 0 ;;
+  'compose ps -q php') echo php-id ;;
+  'compose ps -q web')
+    if grep -qx 'compose up -d php web' "$TEST_LOG"; then echo "$TEST_WEB_AFTER"; else echo "$TEST_WEB_BEFORE"; fi ;;
+  'inspect -f '*) echo healthy ;;
+  *) echo "Unexpected fake Docker command: $*" >&2; exit 93 ;;
+esac
+''')
+        self.env.update(TEST_WEB_BEFORE=web_before, TEST_WEB_AFTER=web_after)
+        result = self.run_script("rebuild-code.sh")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return self.log.read_text().splitlines()
+
+    def test_rebuild_code_restarts_a_web_container_compose_kept(self):
+        # Only mounted nginx templates changed: Compose keeps the container.
+        self.assertIn("compose restart web", self.rebuild_code("web-1", "web-1"))
+
+    def test_rebuild_code_does_not_restart_a_recreated_or_new_web(self):
+        self.assertNotIn("compose restart web", self.rebuild_code("web-1", "web-2"))
+        self.log.unlink()
+        self.assertNotIn("compose restart web", self.rebuild_code("", "web-2"))
+
     def test_install_scripts_never_write_options_to_the_manifest(self):
         for script, manifest in (("install-module.sh", "extra-modules.txt"),
                                  ("install-theme.sh", "extra-themes.txt")):
