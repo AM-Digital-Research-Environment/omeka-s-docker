@@ -76,10 +76,15 @@ fi
 
 docker compose up -d amira-mcp
 container_id="$(docker compose ps -q amira-mcp)"
-for _ in $(seq 1 60); do
+# compose.amira.yml gives amira-mcp start_period: 180s (its boot crawl under a
+# quarter CPU) and probes every 60s, so a healthy report can take up to about
+# 240s. Wait a little longer than that before calling the update a failure.
+deadline=$((SECONDS + 300))
+while :; do
     status="$(docker inspect -f '{{.State.Health.Status}}' "$container_id" 2>/dev/null || echo unknown)"
     [[ "$status" == healthy ]] && break
-    sleep 2
+    ((SECONDS < deadline)) || break
+    sleep 5
 done
 [[ "${status:-unknown}" == healthy ]] \
     || { docker compose logs --tail 100 amira-mcp >&2; echo "amira-mcp is not healthy." >&2; exit 1; }
