@@ -25,3 +25,8 @@ FROM mysql:9.7.4@sha256:1f2ca53a9e94ff9f1f313099fa7dc7fb2f72e180ca5b2ef83574031e
 # report it as installed. --nodeps is not needed: nothing requires it.
 RUN rpm -e mysql-shell \
     && rm -f /usr/local/bin/gosu
+
+# The image itself runs as mysql (uid/gid 999), the same as the db service's
+# `user: "999:999"`. Started without that override (plain `docker run`), it
+# still never runs as root, and the entrypoint's gosu path is never needed.
+USER mysql
