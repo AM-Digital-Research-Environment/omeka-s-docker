@@ -165,8 +165,9 @@ existing directory, and with `--dry-run` only reports. It checks:
   database user into `MYSQL_DATABASE`. `DEFINER=` clauses, `CREATE DATABASE` /
   `USE` statements and `GTID_PURGED` / `SQL_LOG_BIN` settings break that;
   `--fix-portability` strips them.
-  Both fix options are off by default, rewrite only statement lines (never
-  `INSERT` data), and report what they changed.
+  Both fix options are off by default, rewrite only schema statements (never
+  the rows of an `INSERT`/`REPLACE`, even when a dump puts each row or a quoted
+  value on its own lines), and report what they changed.
 - **The Omeka version**, compared with this template's default `OMEKA_VERSION`.
 - **local.config.php** for settings that are wrong in a container: a
   `phpcli_path`, an `imagemagick_dir` other than `/usr/bin`, a custom

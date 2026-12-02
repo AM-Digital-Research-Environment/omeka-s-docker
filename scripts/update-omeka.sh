@@ -52,7 +52,9 @@ fi
 [[ "$current" != "$version" ]] || { echo "Already at $version."; exit 0; }
 
 backup_dir="backups/pre-omeka-${version}-$(date -u +%Y%m%dT%H%M%SZ)"
-bash scripts/backup.sh "$backup_dir"
+# --keep 0: this named snapshot sits outside backup.sh's retention scheme, and
+# backup.sh refuses an explicit destination while BACKUP_KEEP is set in .env.
+bash scripts/backup.sh --keep 0 "$backup_dir"
 
 original_env="$(mktemp)"
 new_env="$(mktemp)"

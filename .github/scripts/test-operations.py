@@ -336,6 +336,18 @@ esac
         self.assertIn("default backups/ location", result.stderr)
         self.assertFalse(self.log.exists())
 
+    def test_omeka_upgrade_snapshot_ignores_configured_retention(self):
+        # update-omeka.sh names its own pre-upgrade directory; BACKUP_KEEP in
+        # .env must not make backup.sh refuse that destination.
+        (self.root / ".env").write_text("MYSQL_PASSWORD=test-only\nBACKUP_KEEP=7\nOMEKA_VERSION=4.2.0\n")
+        self.write_executable("curl", "#!/bin/bash\nexit 0\n")
+        (self.root / "scripts/backup.sh").write_text(
+            (self.root / "scripts/backup.sh").read_text().replace(
+                'HELPER_IMAGE=', 'echo "backup accepted: $BACKUP_DIR"; exit 42\nHELPER_IMAGE=', 1))
+        result = self.run_script("update-omeka.sh", "4.2.1")
+        self.assertIn("backup accepted: backups/pre-omeka-4.2.1-", result.stdout, result.stdout + result.stderr)
+        self.assertNotIn("default backups/ location", result.stderr)
+
     def test_retention_rejects_a_non_numeric_value(self):
         result = self.run_script("backup.sh", "--keep", "all")
         self.assertNotEqual(result.returncode, 0)
@@ -887,6 +899,16 @@ exec env "${envs[@]}" sh -eu -c "$script"
             self.assertIn(fragment, result.stdout)
         self.assertNotIn("never-print-me", result.stdout + result.stderr)
 
+    def test_single_extension_directory_stops_the_import(self):
+        for option, directory in (("--modules", self.old / "modules/Mapping"),
+                                  ("--themes", self.old / "themes/default")):
+            with self.subTest(option=option):
+                result = self.run_import("--files", str(self.old / "files"), option, str(directory))
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("is a single extension", result.stderr)
+                self.assertNotIn("Import complete", result.stdout)
+                self.assertFalse(self.output.exists())
+
     def test_fix_mariadb_rewrites_only_when_asked(self):
         mariadb = ("/*!999999\\- enable the sandbox mode */\n"
                    + self.sql(header="-- MariaDB dump 10.19-11.4.2-MariaDB",
@@ -909,6 +931,26 @@ exec env "${envs[@]}" sh -eu -c "$script"
         self.assertIn("/*!50017*/", sql)
         self.assertIn("('version','\\\"4.1.1\\\"')", sql, "data rows must be left alone")
         self.assertEqual(self.dump.read_text(), mariadb, "the source dump must not be modified")
+
+    def test_fix_mariadb_leaves_multiline_data_rows_alone(self):
+        # phpMyAdmin puts each row on its own line, and a quoted value can span
+        # lines; text in those rows must survive byte for byte.
+        rows = ("INSERT INTO `value` (`id`, `value`) VALUES\n"
+                "(1, 'Original text: ENGINE=Aria'),\n"
+                "(2, 'it''s a\nmulti-line ENGINE=Aria; COLLATE=utf8mb4_uca1400_ai_ci \\' DEFINER=`a`@`b` value'),\n"
+                "(3, 'USE `old_omeka`;');")
+        mariadb = self.sql(header="-- MariaDB dump 10.19-11.4.2-MariaDB",
+                           extra=rows + "\nCREATE TABLE `x` (`id` int) ENGINE=Aria "
+                                        "DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;")
+        self.dump.write_text(mariadb)
+        result = self.run_import("--omeka-root", str(self.old), "--fix-mariadb", "--fix-portability")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        sql = (self.output / "omeka_db.sql").read_text()
+        self.assertIn(rows, sql)
+        self.assertIn("CREATE TABLE `x` (`id` int) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 "
+                      "COLLATE=utf8mb4_unicode_ci;", sql)
+        self.assertEqual(sql, mariadb.replace("ENGINE=Aria DEFAULT", "ENGINE=InnoDB DEFAULT")
+                         .replace("COLLATE=utf8mb4_uca1400_ai_ci;\n-- Dump", "COLLATE=utf8mb4_unicode_ci;\n-- Dump"))
 
 
 if __name__ == "__main__":

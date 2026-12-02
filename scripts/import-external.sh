@@ -399,10 +399,30 @@ dump_cat() {
         *) cat "$DATABASE" ;;
     esac
 }
+# Prefixes every dump line with "D|" when it belongs to a data statement
+# (INSERT/REPLACE) and "S|" otherwise, so later passes rewrite and inspect only
+# schema statements. A line-start check is not enough: phpMyAdmin and
+# --skip-extended-insert-style exports put each row on its own line, and a
+# quoted value may itself span lines. A data statement ends at the first line
+# ending in ";" outside a quoted string; backslash escapes are dropped before
+# counting quotes, and doubled '' quotes cancel out.
+mark_statements() {
+    LC_ALL=C awk '
+        !data && toupper($0) ~ /^(INSERT|REPLACE)([[:space:]]|$)/ { data = 1; quoted = 0 }
+        !data { print "S|" $0; next }
+        {
+            print "D|" $0
+            t = $0; gsub(/\\./, "", t)
+            if (gsub(/'"'"'/, "", t) % 2) quoted = !quoted
+            if (!quoted && $0 ~ /;[[:space:]]*$/) data = 0
+        }
+    '
+}
 # One pass over the dump collects every fact the checks below need. Statement
-# checks skip INSERT lines: those carry the data and can be very long.
+# checks skip data statements: those carry the data and can be very long.
 analyse_dump() {
-    awk '
+    mark_statements | awk '
+        { data = substr($0, 1, 1) == "D"; $0 = substr($0, 3) }
         NR == 1 && /^\/\*M?!999999\\- enable the sandbox mode/ { sandbox = 1 }
         NR <= 6 && /MariaDB/ { mariadb = 1 }
         NR <= 6 && /phpMyAdmin SQL Dump/ { pma = 1 }
@@ -412,7 +432,7 @@ analyse_dump() {
             match($0, /\('"'"'version'"'"', ?'"'"'\\?"[0-9][0-9.]*[^'"'"']*'"'"'\)/) {
             v = substr($0, RSTART, RLENGTH); sub(/^[^"]*"/, "", v); sub(/\\?".*$/, "", v); version = v
         }
-        /^INSERT/ { next }
+        data { next }
         /^CREATE TABLE/ {
             t = $0; sub(/^CREATE TABLE (IF NOT EXISTS )?/, "", t); gsub(/`/, "", t); sub(/[ (].*$/, "", t)
             print "table=" t
@@ -622,7 +642,11 @@ mapfile -t STACK_MODULES < <(default_modules)
 log "Modules"
 if [[ -n "$MODULES_SRC" ]]; then
     MODULES_KIND="$(source_kind "$MODULES_SRC")"
-    mapfile -t OLD_MODULES < <(list_extensions "$MODULES_KIND" "$MODULES_SRC" module.ini)
+    # Not `mapfile < <(...)`: that discards list_extensions' exit status, so its
+    # "single extension" refusal would print and the import carry on.
+    listing="$(list_extensions "$MODULES_KIND" "$MODULES_SRC" module.ini)" || exit 1
+    OLD_MODULES=()
+    [[ -z "$listing" ]] || mapfile -t OLD_MODULES <<< "$listing"
     MODULES_PREFIX="$(extension_prefix "$MODULES_KIND" "$MODULES_SRC" module.ini)"
     only_old=() both=() only_stack=()
     for m in "${OLD_MODULES[@]}"; do
@@ -657,7 +681,9 @@ fi
 log "Themes"
 if [[ -n "$THEMES_SRC" ]]; then
     THEMES_KIND="$(source_kind "$THEMES_SRC")"
-    mapfile -t OLD_THEMES < <(list_extensions "$THEMES_KIND" "$THEMES_SRC" theme.ini)
+    listing="$(list_extensions "$THEMES_KIND" "$THEMES_SRC" theme.ini)" || exit 1
+    OLD_THEMES=()
+    [[ -z "$listing" ]] || mapfile -t OLD_THEMES <<< "$listing"
     THEMES_PREFIX="$(extension_prefix "$THEMES_KIND" "$THEMES_SRC" theme.ini)"
     info "${#OLD_THEMES[@]} theme(s) will be restored onto the themes volume: ${OLD_THEMES[*]:-none}"
     in_list default "${OLD_THEMES[@]}" \
@@ -726,30 +752,32 @@ echo ""
 printf 'omeka-docker-backup-v2\nlayout=immutable\n' > "$OUTPUT/BACKUP_FORMAT"
 
 log "Writing omeka_db.sql..."
+# Every rule is addressed to "S|" lines from mark_statements, so data rows are
+# never rewritten, however they are split across lines.
 SED_FIXES=()
 if [[ "$FIX_MARIADB" == true ]]; then
     SED_FIXES+=(
-        -e '1{/^\/\*M\{0,1\}!999999\\- enable the sandbox mode/d;}'
-        -e '/^INSERT/!s/utf8mb4_uca1400_[A-Za-z0-9_]*/utf8mb4_unicode_ci/g'
-        -e '/^INSERT/!s/utf8mb3_uca1400_[A-Za-z0-9_]*/utf8mb3_unicode_ci/g'
-        -e '/^INSERT/!s/\(COLLATE[= ]*\)uca1400_[A-Za-z0-9_]*/\1utf8mb4_unicode_ci/g'
-        -e '/^INSERT/!s/ENGINE=Aria/ENGINE=InnoDB/g'
-        -e '/^INSERT/!s/ \(PAGE_CHECKSUM\|TRANSACTIONAL\)=[01]//g'
+        -e '1{/^S|\/\*M\{0,1\}!999999\\- enable the sandbox mode/d;}'
+        -e '/^S|/s/utf8mb4_uca1400_[A-Za-z0-9_]*/utf8mb4_unicode_ci/g'
+        -e '/^S|/s/utf8mb3_uca1400_[A-Za-z0-9_]*/utf8mb3_unicode_ci/g'
+        -e '/^S|/s/\(COLLATE[= ]*\)uca1400_[A-Za-z0-9_]*/\1utf8mb4_unicode_ci/g'
+        -e '/^S|/s/ENGINE=Aria/ENGINE=InnoDB/g'
+        -e '/^S|/s/ \(PAGE_CHECKSUM\|TRANSACTIONAL\)=[01]//g'
     )
 fi
 if [[ "$FIX_PORTABILITY" == true ]]; then
     # shellcheck disable=SC2016 # backticks are SQL identifier quotes, not bash
     SED_FIXES+=(
-        -e '/^INSERT/!s/ DEFINER=\(`[^`]*`\|[^ @`]*\)@\(`[^`]*`\|[^ *`]*\)//g'
-        -e '/^\(CREATE \(DATABASE\|SCHEMA\)\|USE \).*;[[:space:]]*$/d'
-        -e '/^SET @@GLOBAL\.GTID_PURGED.*;[[:space:]]*$/d'
-        -e '/^SET @@GLOBAL\.GTID_PURGED/,/;[[:space:]]*$/d'
-        -e '/^SET @@SESSION\.SQL_LOG_BIN/d'
-        -e '/^SET @MYSQLDUMP_TEMP_LOG_BIN/d'
+        -e '/^S|/s/ DEFINER=\(`[^`]*`\|[^ @`]*\)@\(`[^`]*`\|[^ *`]*\)//g'
+        -e '/^S|\(CREATE \(DATABASE\|SCHEMA\)\|USE \).*;[[:space:]]*$/d'
+        -e '/^S|SET @@GLOBAL\.GTID_PURGED.*;[[:space:]]*$/d'
+        -e '/^S|SET @@GLOBAL\.GTID_PURGED/,/;[[:space:]]*$/d'
+        -e '/^S|SET @@SESSION\.SQL_LOG_BIN/d'
+        -e '/^S|SET @MYSQLDUMP_TEMP_LOG_BIN/d'
     )
 fi
 if ((${#SED_FIXES[@]})); then
-    dump_cat | sed "${SED_FIXES[@]}" > "$OUTPUT/omeka_db.sql"
+    dump_cat | mark_statements | sed "${SED_FIXES[@]}" -e 's/^..//' > "$OUTPUT/omeka_db.sql"
     BEFORE="$ANALYSIS"
     DATABASE="$OUTPUT/omeka_db.sql" DUMP_KIND=plain
     ANALYSIS="$(dump_cat | analyse_dump)"
