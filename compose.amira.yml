@@ -375,8 +375,8 @@ services:
       # X-Forwarded-For; see the amira-mcp service above, and the Compose
       # contract check, which ties the two.
       - AMIRA_TRUST_PROXY=true
-      # Explicit V8 heap ceiling, as for amira-mcp. Heap plus the 128M cache
-      # tmpfs below (448M + 128M = 576M) stays under the memory limit, leaving
+      # Explicit V8 heap ceiling, as for amira-mcp. Heap plus the 256M cache
+      # tmpfs below (448M + 256M = 704M) stays under the memory limit, leaving
       # the rest for V8's non-heap memory; keep that true when changing either.
       - NODE_OPTIONS=--max-old-space-size=${AMIRA_CURATOR_HEAP_MB:-448}
     volumes:
@@ -408,7 +408,7 @@ services:
     tmpfs:
       # AMIRA_CACHE_DIR: owner-only, and gone when the container stops. Its
       # pages count against the memory limit below.
-      - /var/cache/amira-curator:uid=${AMIRA_CURATOR_UID:-1000},gid=${AMIRA_CURATOR_GID:-1000},mode=0700,size=128M
+      - /var/cache/amira-curator:uid=${AMIRA_CURATOR_UID:-1000},gid=${AMIRA_CURATOR_GID:-1000},mode=0700,size=256M
       - /tmp:mode=1777,size=16M
     deploy:
       resources:
@@ -418,11 +418,11 @@ services:
           # ~21M of cache tmpfs (charged to this same limit). At 384M the first
           # crawl hit the ceiling 236 times and pushed 39M to swap, so it went
           # to 512M; it then crashed with a JavaScript heap OOM four times in
-          # the four days to 2026-11-20, as amira-mcp did. So 640M by default
-          # now, with the heap capped at AMIRA_CURATOR_HEAP_MB (448M) so V8
+          # the four days to 2026-11-20, as amira-mcp did. Allow 768M for the larger cache
+          # with the heap capped at AMIRA_CURATOR_HEAP_MB (448M) so V8
           # collects before it reaches the ceiling. On the 3.8 GiB reference
           # host the room comes out of php; see docs/PRODUCTION.md.
-          memory: ${AMIRA_CURATOR_MEMORY_LIMIT:-640M}
+          memory: ${AMIRA_CURATOR_MEMORY_LIMIT:-768M}
           # Same code, same thread count as amira-mcp.
           pids: 256
         reservations:

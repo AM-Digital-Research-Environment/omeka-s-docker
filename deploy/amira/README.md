@@ -354,7 +354,7 @@ the file.
 
 ### The cache
 
-- `AMIRA_CACHE_DIR` is a 128M tmpfs at `/var/cache/amira-curator`, readable
+- `AMIRA_CACHE_DIR` is a 256M tmpfs at `/var/cache/amira-curator`, readable
   only by the service's user. Its pages count against the container's memory
   limit.
 - A stop, restart or recreate empties it, and the next start crawls the API
@@ -396,15 +396,15 @@ follow-up.
 
 ### Memory
 
-The ceiling is `AMIRA_CURATOR_MEMORY_LIMIT`, 640M by default, and the
+The ceiling is `AMIRA_CURATOR_MEMORY_LIMIT`, 768M by default, and the
 JavaScript heap is capped at `AMIRA_CURATOR_HEAP_MB` (448) through
 `NODE_OPTIONS`, as for [amira-mcp](#memory-amira-mcp). Measured on 13 November
 2026 after the first keyed crawl: about 260M of anonymous memory, plus about
 21M of cache tmpfs charged to the same limit. At 384M the crawl hit the
 ceiling and pushed memory to swap; at 512M, without a heap cap, the server
 crashed with a JavaScript heap OOM four times in four days. The cache tmpfs
-(128M at most) counts against the same limit, so keep heap + 128M under the
-ceiling (448 + 128 = 576 < 640). On a 3.8 GiB host, take the extra memory from
+(256M at most) counts against the same limit, so keep heap + 256M under the
+ceiling (448 + 256 = 704 < 768). On a 3.8 GiB host, take the extra memory from
 php (`PHP_CONTAINER_MEMORY=1280M`). Re-measure with the cgroup counters in
 [docs/PRODUCTION.md](../../docs/PRODUCTION.md#memory-ceilings-are-oversubscribed-on-purpose)
 when the private corpus grows.

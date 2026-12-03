@@ -131,7 +131,7 @@ Per-service memory and CPU caps are covered in
 | `AMIRA_MCP_CURATOR_VERSION` | With the `curator` profile | — | AMIRA only: the amira-mcp-server ref the curator endpoint is built from: a commit SHA, branch or release tag. No default: it has to name v1.36.0 or later, the first release with curator mode and `AMIRA_API_BASE` support; an older one would serve public data at `/curator/mcp` with no token. See [the curator endpoint](../deploy/amira/README.md#curator-mcp-endpoint) |
 | `AMIRA_CURATOR_UID`, `AMIRA_CURATOR_GID` | With the `curator` profile | `1000` | AMIRA only: the user the curator endpoint runs as. Set them to the owner of the secrets directory so its files can stay readable by that user alone |
 | `AMIRA_MCP_MEMORY_LIMIT`, `AMIRA_MCP_HEAP_MB` | No | `512M`, `384` | AMIRA only: memory ceiling of the public MCP server and its JavaScript heap cap in MB. Keep the heap about 128M below the ceiling; raise both together |
-| `AMIRA_CURATOR_MEMORY_LIMIT`, `AMIRA_CURATOR_HEAP_MB` | No | `640M`, `448` | AMIRA only: the same for the curator endpoint. Heap plus its 128M cache must stay under the ceiling |
+| `AMIRA_CURATOR_MEMORY_LIMIT`, `AMIRA_CURATOR_HEAP_MB` | No | `768M`, `448` | AMIRA only: the same for the curator endpoint. Heap plus its 256M cache must stay under the ceiling |
 | `AMIRA_CURATOR_SECRETS_DIR` | No | `./deploy/amira/curator-secrets` | AMIRA only: the gitignored directory holding the curator endpoint's Omeka key and token hashes |
 
 ## File-based secrets (optional)

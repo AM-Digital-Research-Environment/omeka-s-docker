@@ -605,7 +605,7 @@ fit:
 | amira-mcp | 512M | ~195M | measured 2026-11-20 (~129M on 11-13, ~83M in October); grows as the snapshot is re-crawled. At 384M it hit the ceiling 376 times and crashed with a JavaScript heap OOM; the heap is now capped at 384M (`AMIRA_MCP_HEAP_MB`). Set with `AMIRA_MCP_MEMORY_LIMIT` |
 | web | 256M | ~10M | but its tmpfs can occupy ~130M of the same limit |
 | sparql (AMIRA, opt-in) | 256M | ~7M | reaches its ceiling only on a runaway query, which its watchdog stops |
-| amira-mcp-curator (AMIRA, opt-in) | 640M | ~260M | measured 2026-11-13 after the first keyed crawl, plus ~21M of cache tmpfs on the same limit; at 384M the crawl hit the ceiling, at 512M it crashed with a JavaScript heap OOM. Heap capped at 448M (`AMIRA_CURATOR_HEAP_MB`). Set with `AMIRA_CURATOR_MEMORY_LIMIT` |
+| amira-mcp-curator (AMIRA, opt-in) | 768M | ~260M | measured 2026-11-13 after the first keyed crawl, plus ~21M of cache tmpfs on the same limit; at 384M the crawl hit the ceiling, at 512M it crashed with a JavaScript heap OOM. Heap capped at 448M (`AMIRA_CURATOR_HEAP_MB`). Set with `AMIRA_CURATOR_MEMORY_LIMIT` |
 
 Total ceilings ~3.8 GiB (~4.0 GiB with the opt-in SPARQL endpoint) against
 ~1.0 GiB of anonymous use. The curator endpoint adds ~260M of anonymous use
