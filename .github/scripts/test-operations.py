@@ -862,6 +862,33 @@ exec env "${envs[@]}" sh -eu -c "$script"
         self.assertEqual((self.output / "local.config.php").read_text(),
                          (self.root / "_docker/local.config.php").read_text())
 
+    def test_unsafe_archive_member_paths_are_rejected(self):
+        # A ".." or absolute member would turn the archive prefix into a host
+        # path outside the staging directory, which make_archive then packs.
+        import io, tarfile, zipfile
+        for bad in ("../../outside/original/x.jpg", "files/../../outside/original/x.jpg",
+                    "/etc/original/x.jpg"):
+            for kind in ("tar", "zip"):
+                with self.subTest(member=bad, kind=kind):
+                    archive = self.base / f"crafted.{kind}"
+                    if kind == "tar":
+                        with tarfile.open(archive, "w") as t:
+                            for name in ("files/original/ok.jpg", bad):
+                                info = tarfile.TarInfo(name)
+                                info.size = 1
+                                t.addfile(info, io.BytesIO(b"x"))
+                    else:
+                        with zipfile.ZipFile(archive, "w") as z:
+                            z.writestr("files/original/ok.jpg", "x")
+                            z.writestr(bad, "x")
+                    for option in ("--files", "--modules"):
+                        args = (["--files", str(archive)] if option == "--files"
+                                else ["--files", str(self.old / "files"), "--modules", str(archive)])
+                        result = self.run_import(*args)
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertIn("Unsafe member path", result.stderr)
+                        self.assertFalse(self.output.exists())
+
     def test_missing_original_is_rejected(self):
         shutil.rmtree(self.old / "files/original")
         result = self.run_import("--omeka-root", str(self.old))

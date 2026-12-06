@@ -299,13 +299,26 @@ source_kind() {
         *) echo tar ;;
     esac
 }
-# Lists an archive's member paths with any leading "./" removed.
+# Lists an archive's member paths with any leading "./" removed. Fails on an
+# absolute member or one with a ".." segment: the prefixes derived from this
+# listing become paths under the staging directory, and such a member would
+# point them at a host directory that make_archive then packs into the backup.
+# GNU tar and Debian's unzip already refuse to extract those members; this
+# keeps the script safe on hosts whose unzip does not.
 archive_list() {
     if [[ "$1" == zip ]]; then
         unzip -Z1 "$2"
     else
         tar -tf "$2"
-    fi | sed -e 's#^\./##' -e '/^$/d'
+    fi | awk -v src="$2" '
+        { sub(/^(\.\/)+/, "") }
+        $0 == "" { next }
+        /^\// || /(^|\/)\.\.(\/|$)/ {
+            printf "ERROR: Unsafe member path in %s: %s\n", src, $0 > "/dev/stderr"
+            printf "       Archives must not contain absolute paths or \"..\" components.\n" > "/dev/stderr"
+            exit 1
+        }
+        { print }'
 }
 # Extracts an archive into a new directory; it is never run in --dry-run.
 archive_extract() {
