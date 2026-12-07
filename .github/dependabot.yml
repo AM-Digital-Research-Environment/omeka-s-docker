@@ -58,8 +58,19 @@ updates:
     #   docker pull nginx:stable-alpine && docker inspect \
     #     --format '{{index .RepoDigests 0}}' nginx:stable-alpine
     # Dependabot security updates are unaffected by version-update ignores.
+    #
+    # Same for php-fpm: 8.5.x patches flow, a new PHP minor is a deliberate
+    # move. A x.y.0 runtime routinely breaks the PECL build (PHP 8.6.0 changed
+    # php_verror()'s signature and APCu 5.1.28 no longer compiles, PR #75), and
+    # Omeka S core plus the AMIRA modules need checking against it first. Before
+    # bumping: raise the apcu pin in the Dockerfile to a release that supports
+    # the new minor, then run the smoke tests.
     ignore:
       - dependency-name: "nginx"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
+      - dependency-name: "php"
         update-types:
           - "version-update:semver-minor"
           - "version-update:semver-major"
