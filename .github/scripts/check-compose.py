@@ -776,10 +776,20 @@ def check_tls() -> None:
     caddy = services.get("caddy")
     if caddy is None:
         return  # reported above; nothing else to check
-    # The internet-facing edge: pinned, unprivileged, contained.
+    # The internet-facing edge: pinned, unprivileged, contained. Built
+    # locally (upstream release + Alpine updates), like db and typesense.
+    context = str(caddy.get("build", {}).get("context", ""))
+    require(context.rstrip("/").endswith("_docker/caddy"), "caddy must build from _docker/caddy")
+    require("image" not in caddy, "caddy must be built, not pulled")
+    dockerfile = Path(context) / "Dockerfile"
+    base = (
+        [line.split()[1] for line in dockerfile.read_text().splitlines() if line.startswith("FROM ")]
+        if dockerfile.is_file()
+        else []
+    )
     require(
-        CADDY_IMAGE.fullmatch(str(caddy.get("image", ""))) is not None,
-        "caddy image must be an exact caddy:2.x release pinned by digest",
+        len(base) == 1 and CADDY_IMAGE.fullmatch(base[0]) is not None,
+        "caddy base image must be an exact caddy:2.x release pinned by digest",
     )
     require(caddy.get("cap_drop") == ["ALL"], "caddy must drop exactly ALL capabilities")
     require(not caddy.get("cap_add"), "caddy must not add capabilities")

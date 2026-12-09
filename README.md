@@ -193,15 +193,14 @@ docker compose up -d --no-deps db      # short database restart
 bash scripts/rebuild-code.sh --pull    # newer PHP and web server images
 ```
 
-`db` and `typesense` are built locally, so `docker compose pull` never updates
-them. With the `search` profile on, build and restart `typesense` the same way.
-With `compose.tls.yml`, `docker compose pull caddy && docker compose up -d caddy`
-updates Caddy.
+`db`, `typesense` and `caddy` are built locally, so `docker compose pull` never
+updates them. With the `search` profile on, build and restart `typesense` the
+same way; with `compose.tls.yml`, `caddy` too.
 
 **Knowing when to update**: the repository watches this for you.
 
 - **Dependabot** opens weekly pull requests for newer image tags (PHP, nginx,
-  MySQL, Typesense, Oxigraph) and GitHub Actions.
+  MySQL, Typesense, Oxigraph, Caddy) and GitHub Actions.
 - **Security** ([security.yml](.github/workflows/security.yml)) scans every
   image the stacks run with Trivy, on each push and pull request and weekly.
   It covers OS packages and the PHP libraries bundled in Omeka and its modules,

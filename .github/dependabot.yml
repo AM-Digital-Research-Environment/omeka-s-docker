@@ -145,10 +145,36 @@ updates:
         update-types:
           - "version-update:semver-major"
 
-  # Monitor the image tags pinned in the Compose files of the repository root:
-  # caddy in compose.tls.yml. (mysql and typesense are built from _docker/,
-  # tracked above; nginx is built from the Dockerfile's web target, so the
-  # first ecosystem owns it.)
+  # The Caddy image for compose.tls.yml (upstream release + Alpine security
+  # updates), built from its own Dockerfile.
+  - package-ecosystem: "docker"
+    directory: "/_docker/caddy"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    commit-message:
+      prefix: "docker"
+    labels:
+      - "dependencies"
+      - "docker"
+    open-pull-requests-limit: 5
+    assignees:
+      - "fmadore"
+    # Let a release age a week before proposing it, so a compromised or
+    # yanked publish is usually caught first. Security updates ignore this.
+    cooldown:
+      default-days: 7
+    # 2.x minors and patches flow; a Caddy 3 would change the Caddyfile and
+    # defaults compose.tls.yml relies on, so moving to it stays deliberate.
+    ignore:
+      - dependency-name: "caddy"
+        update-types:
+          - "version-update:semver-major"
+
+  # Monitor image tags pinned in the Compose files of the repository root.
+  # None is pulled today: caddy, mysql and typesense are built from _docker/
+  # (tracked above), and nginx from the Dockerfile's web target (the first
+  # ecosystem). This entry stays so a future `image:` pin is not missed.
   # The overlays are scanned too: Dependabot picks Compose files by the
   # unanchored pattern /(docker-)?compose(-[\w]+)?(?>\.[\w-]+)?\.ya?ml/i
   # (dependabot-core, docker/lib/dependabot/docker_compose/file_fetcher.rb),
@@ -171,12 +197,6 @@ updates:
     # yanked publish is usually caught first. Security updates ignore this.
     cooldown:
       default-days: 7
-    # Caddy: 2.x minors and patches flow; a Caddy 3 would change the Caddyfile
-    # and defaults compose.tls.yml relies on, so moving to it stays deliberate.
-    ignore:
-      - dependency-name: "caddy"
-        update-types:
-          - "version-update:semver-major"
 
   # Monitor the actions used by .github/workflows/. They are pinned to commit
   # SHAs with the human-readable version in a trailing comment; Dependabot
