@@ -12,6 +12,11 @@
 #
 # Pinned by digest. Dependabot watches this directory; the rule that keeps
 # Caddy on 2.x lives with it in .github/dependabot.yml.
+# No USER: Caddy runs as root on purpose, with no capabilities (cap_drop:
+# ALL, no-new-privileges, read-only root). Existing caddy_data volumes are
+# root-owned, so a non-root user could not write their certificates;
+# compose.tls.yml has the full reasoning. Trivy's "no non-root USER" check
+# (DS-0002) is waived for this file only, in .trivyignore.yaml.
 FROM caddy:2.11.9@sha256:05d7be1eb161002c57802c6e55758fb833decec4de0ad085a91306d42c7dba41
 
 RUN apk upgrade --no-cache

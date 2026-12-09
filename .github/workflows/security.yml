@@ -202,9 +202,9 @@ jobs:
 
       - name: Scan the checkout
         run: |
-          trivy fs --quiet --scanners secret,misconfig \
+          trivy fs --quiet --ignorefile .trivyignore.yaml --scanners secret,misconfig \
             --severity MEDIUM,HIGH,CRITICAL --format sarif --output trivy-repo.sarif .
-          trivy fs --quiet --scanners secret,misconfig \
+          trivy fs --quiet --ignorefile .trivyignore.yaml --scanners secret,misconfig \
             --severity MEDIUM,HIGH,CRITICAL --format table . | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload to code scanning
@@ -215,11 +215,11 @@ jobs:
           category: trivy-repo
 
       - name: Fail on committed secrets
-        run: trivy fs --quiet --scanners secret --exit-code 1 .
+        run: trivy fs --quiet --ignorefile .trivyignore.yaml --scanners secret --exit-code 1 .
 
       - name: Warn on serious Dockerfile problems
         run: |
-          if ! trivy fs --quiet --scanners misconfig --severity HIGH,CRITICAL --exit-code 1 . >/dev/null; then
+          if ! trivy fs --quiet --ignorefile .trivyignore.yaml --scanners misconfig --severity HIGH,CRITICAL --exit-code 1 . >/dev/null; then
             echo "::warning::Trivy found HIGH/CRITICAL Dockerfile misconfigurations (see Security → Code scanning)."
           fi
 
