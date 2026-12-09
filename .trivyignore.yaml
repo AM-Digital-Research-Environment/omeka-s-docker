@@ -1,0 +1,12 @@
+# Findings Trivy reports that are accepted on purpose. Read by the repository
+# scan in .github/workflows/security.yml (--ignorefile). Keep each entry
+# scoped to the one file it is about, with the reason next to it.
+
+misconfigurations:
+  # Caddy (compose.tls.yml) runs as uid 0 with every capability dropped,
+  # no-new-privileges and a read-only root filesystem. Its caddy_data volume
+  # is root-owned in existing deployments, so a USER line would leave it
+  # unable to write certificates. check-compose.py enforces the confinement.
+  - id: DS-0002
+    paths:
+      - "_docker/caddy/Dockerfile"

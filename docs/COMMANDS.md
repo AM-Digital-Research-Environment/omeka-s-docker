@@ -152,8 +152,9 @@ docker compose up -d --no-deps db
 docker compose build --pull typesense
 docker compose up -d --no-deps typesense
 
-# Newer Caddy (compose.tls.yml only; the one pulled image)
-docker compose pull caddy && docker compose up -d caddy
+# Newer Caddy (compose.tls.yml only): built from _docker/caddy, same way
+docker compose build --pull caddy
+docker compose up -d --no-deps caddy
 
 # Newer PHP and web server base images, then rebuild
 bash scripts/rebuild-code.sh --pull

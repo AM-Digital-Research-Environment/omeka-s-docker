@@ -44,7 +44,10 @@
 
 services:
   caddy:
-    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    # The pinned upstream release plus current Alpine security updates; the
+    # release and its digest live in _docker/caddy/Dockerfile.
+    build:
+      context: _docker/caddy
     # Refuse to start with no usable site name: the base stack's "_" catch-all
     # means "any name" to nginx, but Caddy would try to obtain a certificate
     # for a host literally called "_" and keep failing against the CA. Compose
