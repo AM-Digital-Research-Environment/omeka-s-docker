@@ -6,7 +6,7 @@
 # and nginx reaches it through the socket on a shared volume.
 #
 # Both images are pinned by digest. Dependabot watches this directory.
-FROM ghcr.io/oxigraph/oxigraph:0.5.13@sha256:260454ee29c091d2cdb99dd156212594ff3127850627adb4cfdcd9b1e425d480 AS oxigraph
+FROM ghcr.io/oxigraph/oxigraph:0.5.14@sha256:85b1102114e7d6d234fe893adad291c6dfa2fb0967fe95c4761bf9d54b430f19 AS oxigraph
 
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
 
