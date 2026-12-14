@@ -557,6 +557,90 @@ class CaddyCertificates(unittest.TestCase):
         self.assertNotIn("caddy", self.log.read_text())
 
 
+class MatomoAnalytics(unittest.TestCase):
+    """compose.analytics.yml: Matomo's database and configuration travel with the backup."""
+
+    setUp = Operations.setUp
+    write_executable = Operations.write_executable
+    run_script = Operations.run_script
+    archive = Operations.archive
+    permissive_docker = SecretFiles.permissive_docker
+
+    def use_analytics(self):
+        self.config["services"]["matomo-db"] = {"volumes": [
+            {"type": "volume", "source": "matomo_db_data", "target": "/var/lib/mysql"}]}
+        self.config["services"]["matomo"] = {"volumes": [
+            {"type": "volume", "source": "matomo_data", "target": "/var/lib/matomo"},
+            {"type": "volume", "source": "matomo_static", "target": "/srv/matomo-static"}]}
+        self.config["volumes"]["matomo_db_data"] = {"name": "test_matomo_db_data"}
+        self.config["volumes"]["matomo_data"] = {"name": "test_matomo_data"}
+        self.config["volumes"]["matomo_static"] = {"name": "test_matomo_static"}
+
+    def test_backup_includes_database_and_configuration_with_the_overlay(self):
+        self.use_analytics()
+        self.env.update(TEST_ARCHIVE_SUCCESS="1", TEST_RUNNING="db\nmatomo-db\nmatomo\n")
+        result = self.run_script("backup.sh", "new-backup")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        backup = self.root / "new-backup"
+        self.assertIn("-- Dump completed", (backup / "matomo_db.sql").read_text())
+        self.assertEqual((backup / "matomo_data.tar.gz").read_text(), "archive fixture")
+        sums = (backup / "SHA256SUMS").read_text()
+        self.assertIn("  matomo_db.sql\n", sums)
+        self.assertIn("  matomo_data.tar.gz\n", sums)
+        log = self.log.read_text()
+        self.assertIn("compose exec -T matomo-db", log)
+        # Read-only, without caches or GeoIP databases; never the static files.
+        self.assertRegex(log, r"-v test_matomo_data:/data:ro .*--exclude ./tmp --exclude ./misc/\*\.mmdb")
+        self.assertNotIn("test_matomo_static", log)
+
+    def test_backup_warns_and_continues_when_matomo_db_is_stopped(self):
+        self.use_analytics()
+        self.env.update(TEST_ARCHIVE_SUCCESS="1", TEST_RUNNING="db\n")
+        result = self.run_script("backup.sh", "new-backup")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("matomo-db is not running", result.stderr)
+        self.assertFalse((self.root / "new-backup/matomo_db.sql").exists())
+        self.assertNotIn("matomo-db", self.log.read_text())
+        # The configuration is still worth keeping.
+        self.assertTrue((self.root / "new-backup/matomo_data.tar.gz").exists())
+
+    def checksummed_archive_with_matomo(self):
+        backup = self.archive()
+        (backup / "matomo_db.sql").write_text("-- SQL fixture\n-- Dump completed on test\n")
+        (backup / "matomo_data.tar.gz").write_text("archive fixture")
+        names = ["BACKUP_FORMAT", "omeka_db.sql", "omeka_media.tar.gz", "local.config.php",
+                 "matomo_db.sql", "matomo_data.tar.gz"]
+        (backup / "SHA256SUMS").write_text("".join(
+            hashlib.sha256((backup / name).read_bytes()).hexdigest() + "  " + name + "\n" for name in names))
+        return backup
+
+    def test_restore_loads_matomo_before_it_starts(self):
+        self.checksummed_archive_with_matomo()
+        self.use_analytics()
+        self.permissive_docker()
+        result = self.run_script("restore.sh", "--force", "backup")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        log = self.log.read_text().splitlines()
+        stop = log.index("compose stop matomo")
+        files = next(i for i, line in enumerate(log) if "-v test_matomo_data:/data " in line)
+        database = log.index("compose up -d --wait matomo-db")
+        dump = max(i for i, line in enumerate(log) if line.startswith("compose exec -T matomo-db"))
+        everything = log.index("compose up -d")
+        self.assertLess(stop, files)
+        self.assertLess(files, everything)
+        self.assertLess(database, dump)
+        self.assertLess(dump, everything)
+        self.assertIn("matomo_db restored", result.stdout)
+
+    def test_restore_skips_matomo_without_the_overlay(self):
+        self.checksummed_archive_with_matomo()
+        self.permissive_docker()
+        result = self.run_script("restore.sh", "--force", "backup")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("compose.analytics.yml is not active", result.stdout)
+        self.assertNotIn("matomo", self.log.read_text())
+
+
 class RestorePreflight(unittest.TestCase):
     """restore.sh refuses dumps MySQL 9 cannot import before changing anything."""
 

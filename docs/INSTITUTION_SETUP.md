@@ -75,8 +75,9 @@ order. Leave out what you do not use.
 | 1 | `docker-compose.yml` | The base stack |
 | 2 | `compose.immutable.yml` | Replaces the web and php volume lists wholesale, so anything listed before it loses its mounts. CI rejects the other order |
 | 3 | `compose.secrets.yml` | Swaps the four credentials for files; deployment overlays build on the result |
-| 4 | Your deployment overlay (`compose.example.yml`, `compose.amira.yml`) | Builds on everything above |
-| 5 | `compose.tls.yml` | Last by convention; it only adds Caddy, unpublishes nginx and sets one php variable |
+| 4 | `compose.analytics.yml` | Adds Matomo and three nginx templates; replaces web's `NGINX_ENVSUBST_FILTER`, so an overlay after it that also extends that list must include `MATOMO_SITE_ID` ([ANALYTICS.md](ANALYTICS.md)) |
+| 5 | Your deployment overlay (`compose.example.yml`, `compose.amira.yml`) | Builds on everything above |
+| 6 | `compose.tls.yml` | Last by convention; it only adds Caddy, unpublishes nginx and sets one php variable |
 
 ```dotenv
 COMPOSE_FILE=docker-compose.yml:compose.immutable.yml:compose.secrets.yml:compose.example.yml

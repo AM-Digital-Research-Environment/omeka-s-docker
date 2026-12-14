@@ -36,13 +36,20 @@
 #                        session cookie is Secure, Omeka builds https:// URLs
 #                        (nginx trusts Caddy's X-Forwarded-Proto), and
 #                        backup/restore carries the certificates in caddy_data.
+#   smoke.sh analytics — base + compose.analytics.yml (Matomo). Checks the two
+#                        services' confinement, that a real Omeka page carries
+#                        the tracker and the login page does not, runs
+#                        Matomo's installer at /analytics/, records a visit
+#                        with the visitor's anonymized address, and carries
+#                        Matomo's database and configuration through
+#                        backup/restore.
 #
 # Honours SMOKE_HTTP_PORT (default 80) for hosts where 80 is taken; the tls
 # variant always needs 80 and 443.
 
 set -Eeuo pipefail
 
-variant="${1:?usage: smoke.sh base|amira|immutable|secrets|tls}"
+variant="${1:?usage: smoke.sh base|amira|immutable|secrets|tls|analytics}"
 port="${SMOKE_HTTP_PORT:-80}"
 url="http://127.0.0.1:${port}"
 tls_host=ci.example.org
@@ -170,6 +177,18 @@ SERVER_NAME=${tls_host}
 CADDY_TLS=internal
 EOF
         ;;
+    analytics)
+        cat > .env <<EOF
+COMPOSE_PROJECT_NAME=omeka-smoke-analytics-${GITHUB_RUN_ID:-$$}
+MYSQL_DATABASE=omeka_ci
+MYSQL_USER=omeka_ci
+MYSQL_PASSWORD="ci-mysql-password-with-special-#=chars"
+NGINX_PORT=${port}
+COMPOSE_FILE=docker-compose.yml:compose.analytics.yml
+SERVER_NAME=ci.example.org
+MATOMO_DB_PASSWORD=cimatomodbpassword
+EOF
+        ;;
     *)
         echo "Unknown variant: $variant" >&2
         exit 1
@@ -222,6 +241,8 @@ if [[ "$variant" == "amira" || "$variant" == "secrets" ]]; then
 elif [[ "$variant" == "tls" ]]; then
     wait_healthy db php web caddy
     wait_https
+elif [[ "$variant" == "analytics" ]]; then
+    wait_healthy db php web matomo-db matomo
 else
     wait_healthy db php web
 fi
@@ -244,6 +265,17 @@ if [[ "$variant" == "amira" || "$variant" == "secrets" ]]; then
     docker inspect -f '{{json .HostConfig.CapDrop}}' "$cid" | grep -F 'ALL'
     [[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid")" == "true" ]]
     [[ -z "$(docker port "$cid")" ]]
+fi
+if [[ "$variant" == "analytics" ]]; then
+    for svc in matomo matomo-db; do
+        cid=$(docker compose ps -q "$svc")
+        docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$cid" | grep -F 'no-new-privileges:true'
+        [[ "$(docker inspect -f '{{json .HostConfig.CapDrop}}' "$cid")" == '["ALL"]' ]]
+        [[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid")" == "true" ]]
+        user=$(docker inspect -f '{{.Config.User}}' "$cid")
+        [[ -n "$user" && "$user" != 0 && "$user" != 0:* && "$user" != root* ]]
+        [[ -z "$(docker port "$cid")" ]]
+    done
 fi
 if [[ "$variant" == "tls" ]]; then
     cid=$(docker compose ps -q caddy)
@@ -693,6 +725,91 @@ if [[ "$variant" == "tls" ]]; then
     wait_https
     [[ "$(cert_fingerprint)" == "$before" ]]
     echo "    certificates backed up and restored, not re-issued: OK"
+fi
+
+if [[ "$variant" == "analytics" ]]; then
+    log "Checking web analytics (compose.analytics.yml)..."
+    # An Omeka-rendered public page (the not-found page of a missing site):
+    # the tracker sits right before </head>, once.
+    page=$(curl -sS "$url/s/ci-no-such-site")
+    grep -qF '["setTrackerUrl","/analytics/matomo.php"],["setSiteId","1"]' <<< "$page"
+    grep -qF '<script async src="/analytics/matomo.js"></script></head>' <<< "$page"
+    [[ "$(grep -o '/analytics/matomo.js' <<< "$page" | wc -l)" == 1 ]]
+    # The login page is Omeka's too, and must stay untouched.
+    page=$(curl -sS "$url/login")
+    grep -qF '</head>' <<< "$page"
+    # Not `! grep`: a negated command never trips errexit.
+    if grep -qF '_paq' <<< "$page"; then
+        echo "The login page carries the tracker" >&2
+        exit 1
+    fi
+    echo "    tracker on public pages, not on the login page: OK"
+    curl -fsS -o /dev/null "$url/analytics/matomo.js"
+    code=$(curl -sS -o /dev/null -w '%{http_code}' "$url/analytics/config/config.ini.php")
+    [[ "$code" == 404 ]]
+
+    log "Running Matomo's installer at /analytics/..."
+    jar=$(mktemp)
+    mi="$url/analytics/index.php"
+    curl -fsS -c "$jar" -b "$jar" -o /dev/null "$mi?action=welcome"
+    curl -fsS -c "$jar" -b "$jar" -o /dev/null "$mi?action=systemCheck"
+    # The database step comes prefilled from the container's environment.
+    form=$(curl -fsS -c "$jar" -b "$jar" "$mi?action=databaseSetup")
+    grep -qF 'name="host" id="host-0" value="matomo-db"' <<< "$form"
+    step() {
+        local action="$1"
+        shift
+        curl -sS -c "$jar" -b "$jar" -o /dev/null -w '%{http_code} %{redirect_url}' \
+            "$mi?action=$action&module=Installation" "$@"
+    }
+    [[ "$(step databaseSetup --data-urlencode host=matomo-db --data-urlencode username=matomo \
+        --data-urlencode password=cimatomodbpassword --data-urlencode dbname=matomo \
+        --data-urlencode tables_prefix=matomo_ --data-urlencode 'adapter=PDO\MYSQL' \
+        --data-urlencode schema=Mysql --data-urlencode submit=Next)" == "302 "*tablesCreation* ]]
+    curl -fsS -c "$jar" -b "$jar" -o /dev/null "$mi?action=tablesCreation&module=Installation"
+    [[ "$(step setupSuperUser --data-urlencode login=ci-admin --data-urlencode password=ci-matomo-password-1 \
+        --data-urlencode password_bis=ci-matomo-password-1 --data-urlencode email=ci@example.org \
+        --data-urlencode submit=Next)" == "302 "*firstWebsiteSetup* ]]
+    [[ "$(step firstWebsiteSetup --data-urlencode siteName=CI --data-urlencode url=http://ci.example.org \
+        --data-urlencode timezone=UTC --data-urlencode ecommerce=0 --data-urlencode submit=Next)" == "302 "*trackingCode* ]]
+    # No GeoIP download from CI; IP anonymization on.
+    [[ "$(step finished --data-urlencode anonymise_ip=1 --data-urlencode submit=Continue)" == "302 "* ]]
+    # Installed: the installer is gone and Matomo asks for a login.
+    page=$(curl -fsS "$mi")
+    grep -qF 'form_login' <<< "$page"
+    echo "    installer completed: OK"
+
+    log "Recording a visit through /analytics/matomo.php..."
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'X-Forwarded-For: 203.0.113.9' \
+        -A 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0' \
+        "$url/analytics/matomo.php?idsite=1&rec=1&send_image=0&url=http%3A%2F%2Fci.example.org%2Fs%2Fci&action_name=CI&urlref=https%3A%2F%2Fwww.google.com%2F")
+    [[ "$code" == 204 ]]
+    matomo_sql() {
+        docker compose exec -T matomo-db sh -c 'mysql -N -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" 2>/dev/null' <<< "$1"
+    }
+    # Stored with the visitor's address (nginx took it from the trusted
+    # X-Forwarded-For), its last two bytes masked: 203.0.113.9 -> 203.0.0.0.
+    [[ "$(matomo_sql 'SELECT HEX(location_ip), referer_name FROM matomo_log_visit')" == $'CB000000\tGoogle' ]]
+    echo "    visit recorded with an anonymized address and its referrer: OK"
+
+    log "Testing backup and restore of Matomo..."
+    backup_dir=$(mktemp -d -t omeka-smoke-backup.XXXXXX)
+    bash scripts/backup.sh "$backup_dir"
+    grep -q '^-- Dump completed' <(tail -c 200 "$backup_dir/matomo_db.sql")
+    grep -qx './config/config.ini.php' < <(tar tzf "$backup_dir/matomo_data.tar.gz")
+    grep -q ' matomo_db.sql$' "$backup_dir/SHA256SUMS"
+    grep -q ' matomo_data.tar.gz$' "$backup_dir/SHA256SUMS"
+    (cd "$backup_dir" && sha256sum --check SHA256SUMS)
+    # Changes after the backup must be gone after the restore.
+    matomo_sql 'DELETE FROM matomo_log_visit' > /dev/null
+    docker compose exec -T matomo rm /var/lib/matomo/config/config.ini.php
+    bash scripts/restore.sh --force "$backup_dir"
+    wait_healthy db php web matomo-db matomo
+    [[ "$(matomo_sql 'SELECT COUNT(*) FROM matomo_log_visit')" == 1 ]]
+    # Restored configuration: Matomo is installed and asks for a login again.
+    page=$(curl -fsS "$mi")
+    grep -qF 'form_login' <<< "$page"
+    echo "    database and configuration backed up and restored: OK"
 fi
 
 if [[ "$variant" == "immutable" ]]; then

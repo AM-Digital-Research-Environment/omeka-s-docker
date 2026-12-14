@@ -76,6 +76,23 @@ in `.env` still wins, so remove an old `OMEKA_SESSION_COOKIE_SECURE=false`.
 Certificates live in the `caddy_data` volume, which `scripts/backup.sh` saves
 and `scripts/restore.sh` puts back.
 
+## Web analytics (`compose.analytics.yml`)
+
+Only with the overlay in `COMPOSE_FILE` (after `compose.secrets.yml`, before
+`compose.tls.yml` or a deployment overlay).
+
+| Setting | Required | Default | What it does |
+|---|---|---|---|
+| `MATOMO_DB_PASSWORD` | Yes | — | Password of Matomo's own MySQL database. Stays in `.env` even with `compose.secrets.yml` |
+| `MATOMO_SITE_ID` | No | `1` | The ID of this site in Matomo, written into the tracker on every page |
+| `MATOMO_MEMORY_LIMIT` / `MATOMO_CPU_LIMIT` | No | `512M` / `0.5` | Caps for Matomo's PHP-FPM |
+| `MATOMO_PHP_MEMORY_LIMIT` | No | `256M` | PHP `memory_limit` per worker (four at most) |
+| `MATOMO_DB_MEMORY_LIMIT` / `MATOMO_DB_CPU_LIMIT` | No | `512M` / `0.5` | Caps for Matomo's MySQL |
+| `MATOMO_DB_BUFFER_POOL` | No | `64M` | InnoDB buffer pool of Matomo's MySQL |
+
+Everything else (privacy options, users, sites, geolocation) is set in Matomo's
+own interface; see [ANALYTICS.md](ANALYTICS.md).
+
 ## Modules, themes, and extras
 
 | Setting | Required | Default | What it does |

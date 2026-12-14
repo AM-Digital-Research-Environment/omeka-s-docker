@@ -171,8 +171,35 @@ updates:
         update-types:
           - "version-update:semver-major"
 
+  # Matomo (compose.analytics.yml): the official PHP-FPM image, pinned by
+  # digest. Majors are held back: they can drop PHP versions or plugins and
+  # deserve a read of Matomo's upgrade notes first. Its database is the
+  # _docker/mysql image, tracked above.
+  - package-ecosystem: "docker"
+    directory: "/_docker/analytics"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    commit-message:
+      prefix: "docker"
+    labels:
+      - "dependencies"
+      - "docker"
+    open-pull-requests-limit: 5
+    assignees:
+      - "fmadore"
+    # Let a release age a week before proposing it, so a compromised or
+    # yanked publish is usually caught first. Security updates ignore this.
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: "matomo"
+        update-types:
+          - "version-update:semver-major"
+
   # Monitor image tags pinned in the Compose files of the repository root.
-  # None is pulled today: caddy, mysql and typesense are built from _docker/
+  # None is pulled today: caddy, mysql, typesense and matomo are built from
+  # _docker/
   # (tracked above), and nginx from the Dockerfile's web target (the first
   # ecosystem). This entry stays so a future `image:` pin is not missed.
   # The overlays are scanned too: Dependabot picks Compose files by the

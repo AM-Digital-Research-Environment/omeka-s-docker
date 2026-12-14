@@ -143,19 +143,31 @@ def check_forwarded_for(service_name: str, template: str, path: str) -> None:
     )
 
 
+# compose.analytics.yml: service -> (build context, uid:gid, writable data path).
+ANALYTICS_SERVICES = {
+    "matomo": ("_docker/analytics", "82:82", "/var/lib/matomo"),
+    "matomo-db": ("_docker/mysql", "999:999", "/var/lib/mysql"),
+}
+
 variant = sys.argv[1] if len(sys.argv) > 1 else "base"
 # "<variant>-tls" (and plain "tls" for the base stack) is the same stack with
 # compose.tls.yml layered on last; see check_tls() below.
 is_tls = variant == "tls" or variant.endswith("-tls")
 variant = "base" if variant == "tls" else variant.removesuffix("-tls")
+# "<variant>-analytics" (and plain "analytics" for the base stack) is the same
+# stack with compose.analytics.yml layered on before any -tls; see
+# check_analytics() below.
+is_analytics = variant == "analytics" or variant.endswith("-analytics")
+variant = "base" if variant == "analytics" else variant.removesuffix("-analytics")
 # "<variant>-secrets" (and plain "secrets" for the base stack) is the same
 # stack with compose.secrets.yml layered on; see check_secrets() below.
 is_secrets = variant == "secrets" or variant.endswith("-secrets")
 variant = "base" if variant == "secrets" else variant.removesuffix("-secrets")
 usage = (
     "usage: check-compose.py base|amira|amira-curator|immutable|amira-immutable,"
-    " optionally with -secrets appended (or just: secrets), then optionally -tls"
-    " for a non-AMIRA variant (or just: tls, secrets-tls, immutable-tls, ...)"
+    " optionally with -secrets appended (or just: secrets), then optionally"
+    " -analytics (or just: analytics), then optionally -tls for a non-AMIRA"
+    " variant (or just: tls, secrets-tls, immutable-tls, analytics-tls, ...)"
 )
 if variant not in {"base", "amira", "amira-curator", "immutable", "amira-immutable"}:
     raise SystemExit(usage)
@@ -186,6 +198,8 @@ if is_curator:
     expected_services.add("amira-mcp-curator")
 if is_tls:
     expected_services.add("caddy")
+if is_analytics:
+    expected_services.update(ANALYTICS_SERVICES)
 missing_services = expected_services - services.keys()
 require(not missing_services, f"required services are missing: {', '.join(sorted(missing_services))}")
 require(("amira-mcp" in services) == is_amira, "AMIRA overlay service mismatch")
@@ -196,6 +210,8 @@ require(
     "amira-mcp-curator must start only with the curator profile",
 )
 require(("caddy" in services) == is_tls, "caddy must come from compose.tls.yml only")
+for name in ANALYTICS_SERVICES:
+    require((name in services) == is_analytics, f"{name} must come from compose.analytics.yml only")
 
 if missing_services:
     for error in errors:
@@ -734,7 +750,13 @@ def check_secrets() -> None:
         service_env = environment(service)
         mounted = service_secrets(service)
         # No plain value may reach any container configuration, not even empty.
+        # Except Matomo's own database (compose.analytics.yml): the overlay is
+        # independent of compose.secrets.yml, its MYSQL_PASSWORD is its own
+        # (MATOMO_DB_PASSWORD, never Omeka's) and Matomo keeps a copy in its
+        # config.ini.php anyway. docs/ANALYTICS.md says so.
         for variable in SECRET_VARIABLES:
+            if name in ANALYTICS_SERVICES and variable == "MYSQL_PASSWORD":
+                continue
             require(variable not in service_env, f"{name} must not receive {variable} in secrets mode")
         # Every *_FILE a service reads must point under /run/secrets, and the
         # four replaced variables at exactly their own mounted secret.
@@ -881,9 +903,162 @@ else:
         "caddy volumes must come from compose.tls.yml only",
     )
 
+# --- Web analytics (compose.analytics.yml) ------------------------------------
+MATOMO_BASE_IMAGE = re.compile(r"^matomo:\d+\.\d+\.\d+-fpm-alpine@sha256:[0-9a-f]{64}$")
+ANALYTICS_TEMPLATES = {
+    "/etc/nginx/templates/03-analytics.conf.template": "_docker/analytics/nginx-analytics-http.conf",
+    "/etc/nginx/templates/extra-locations/analytics.conf.template": "_docker/analytics/nginx-analytics-location.conf",
+    "/etc/nginx/templates/snippets/matomo-fastcgi.conf.template": "_docker/analytics/nginx-analytics-fastcgi.conf",
+}
+ANALYTICS_VOLUMES = ("matomo_db_data", "matomo_data", "matomo_static")
+
+
+def check_analytics() -> None:
+    for name, (context_dir, user, data_path) in ANALYTICS_SERVICES.items():
+        service = services.get(name)
+        if service is None:
+            continue  # reported above
+        build = service.get("build") or {}
+        require(
+            str(build.get("context", "")).rstrip("/").endswith(context_dir),
+            f"{name} must build from {context_dir}",
+        )
+        require("image" not in service, f"{name} must be built, not pulled")
+        require(service.get("user") == user, f"{name} must run as {user} from its first process")
+        require(service.get("read_only") is True, f"{name} root filesystem must be read-only")
+        require("/tmp" in tmpfs_targets(service), f"{name} needs a /tmp tmpfs on its read-only root")
+        require("healthcheck" in service, f"{name} healthcheck is missing")
+        require(
+            "ALL" in (service.get("cap_drop") or []) and not service.get("cap_add"),
+            f"{name} must drop every capability and add none",
+        )
+        require(
+            "no-new-privileges:true" in (service.get("security_opt") or []),
+            f"{name} must set no-new-privileges",
+        )
+        service_limits = limits(service)
+        for key in ("cpus", "memory", "pids"):
+            require(bool(service_limits.get(key)), f"{name} must set deploy.resources.limits.{key}")
+        logging = service.get("logging") or {}
+        require(
+            logging.get("driver") == "json-file"
+            and bool((logging.get("options") or {}).get("max-size"))
+            and bool((logging.get("options") or {}).get("max-file")),
+            f"{name} must use rotated json-file logging (max-size and max-file)",
+        )
+        data = mounts_at(service, data_path)
+        require(
+            len(data) == 1 and data[0].get("type") == "volume",
+            f"{name} must keep {data_path} on a named volume",
+        )
+        require(not service.get("ports"), f"{name} must not publish ports")
+
+    require(
+        (config.get("networks", {}).get("analytics") or {}).get("internal") is True,
+        "the analytics network must be internal",
+    )
+    database = services.get("matomo-db")
+    if database is not None:
+        require(
+            set(database.get("networks") or {}) == {"analytics"},
+            "matomo-db must sit on the internal analytics network only",
+        )
+        require(
+            "--skip-log-bin" in str(database.get("command", "")),
+            "matomo-db must run without binary logs, like Omeka's db",
+        )
+    matomo = services.get("matomo")
+    if matomo is not None:
+        require(
+            set(matomo.get("networks") or {}) == {"analytics", "frontend"},
+            "matomo must sit on the analytics and frontend networks only",
+        )
+        require((matomo.get("build") or {}).get("target") == "matomo", "matomo must build the matomo target")
+        dockerfile = Path(str((matomo.get("build") or {}).get("context", ""))) / "Dockerfile"
+        bases = {}
+        if dockerfile.is_file():
+            for line in dockerfile.read_text().splitlines():
+                parts = line.split()
+                if len(parts) == 4 and parts[0] == "FROM" and parts[2] == "AS":
+                    bases[parts[3]] = parts[1]
+        require(
+            MATOMO_BASE_IMAGE.fullmatch(bases.get("matomo", "")) is not None,
+            f"matomo base image must be an exact release pinned by digest, got {bases.get('matomo', '')!r}",
+        )
+        env = environment(matomo)
+        db_env = environment(database or {})
+        require(bool(db_env.get("MYSQL_PASSWORD")), "matomo-db needs MYSQL_PASSWORD")
+        require(
+            env.get("MATOMO_DATABASE_HOST") == "matomo-db"
+            and env.get("MATOMO_DATABASE_USERNAME") == db_env.get("MYSQL_USER")
+            and env.get("MATOMO_DATABASE_DBNAME") == db_env.get("MYSQL_DATABASE")
+            and env.get("MATOMO_DATABASE_PASSWORD") == db_env.get("MYSQL_PASSWORD"),
+            "matomo's database settings must match matomo-db",
+        )
+        static = mounts_at(matomo, "/srv/matomo-static")
+        require(
+            len(static) == 1 and static[0].get("type") == "volume" and static[0].get("source") == "matomo_static",
+            "matomo must publish its static files to the matomo_static volume",
+        )
+
+    web = services["web"]
+    for target, source in ANALYTICS_TEMPLATES.items():
+        mount = mounts_at(web, target)
+        require(
+            len(mount) == 1
+            and mount[0].get("type") == "bind"
+            and mount[0].get("read_only") is True
+            and str(mount[0].get("source", "")).endswith(source),
+            f"web must bind-mount {source} read-only at {target}",
+        )
+    static = mounts_at(web, "/srv/matomo/analytics")
+    require(
+        len(static) == 1
+        and static[0].get("type") == "volume"
+        and static[0].get("source") == "matomo_static"
+        and static[0].get("read_only") is True,
+        "web must mount the matomo_static volume read-only at /srv/matomo/analytics",
+    )
+    web_env = environment(web)
+    envsubst_filter = web_env.get("NGINX_ENVSUBST_FILTER", "").replace("$$", "$")
+    require(
+        re.fullmatch(r"[1-9][0-9]*", web_env.get("MATOMO_SITE_ID", "")) is not None,
+        "MATOMO_SITE_ID must be a positive integer (it is written into a script in every page)",
+    )
+    require(
+        re.search(envsubst_filter, "MATOMO_SITE_ID") is not None if envsubst_filter else False,
+        "NGINX_ENVSUBST_FILTER must include MATOMO_SITE_ID, or the template keeps it unsubstituted",
+    )
+    # Only three PHP entry points reach Matomo, always the image's own copy.
+    location = Path(str((mounts_at(web, "/etc/nginx/templates/extra-locations/analytics.conf.template") or [{}])[0].get("source", "")))
+    if location.is_file():
+        text = location.read_text(encoding="utf-8")
+        scripts = set(re.findall(r"fastcgi_param\s+SCRIPT_FILENAME\s+([^;]+);", text))
+        require(
+            scripts == {"/usr/src/matomo/index.php", "/usr/src/matomo/$1.php"}
+            and "location ~ ^/analytics/(index|matomo|piwik)\\.php$" in text,
+            "/analytics/ must run only index.php, matomo.php and piwik.php from /usr/src/matomo",
+        )
+        require(
+            re.search(r"location \^~ /analytics/ \{.*?\n    return 404;\n\}", text, re.S) is not None,
+            "/analytics/ must end in return 404 for anything not listed",
+        )
+
+
+if is_analytics:
+    check_analytics()
+else:
+    require(
+        not any(name in (config.get("volumes") or {}) for name in ANALYTICS_VOLUMES),
+        "matomo volumes must come from compose.analytics.yml only",
+    )
+
 if errors:
     for error in errors:
         print(f"ERROR: {error}", file=sys.stderr)
     raise SystemExit(1)
 
-print(f"Compose security contract passed ({variant}{'-secrets' if is_secrets else ''}{'-tls' if is_tls else ''}).")
+print(
+    "Compose security contract passed"
+    f" ({variant}{'-secrets' if is_secrets else ''}{'-analytics' if is_analytics else ''}{'-tls' if is_tls else ''})."
+)

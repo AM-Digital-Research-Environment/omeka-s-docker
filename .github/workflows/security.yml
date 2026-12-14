@@ -73,6 +73,9 @@ jobs:
           - name: caddy
             service: caddy
             compose: -f docker-compose.yml -f compose.tls.yml
+          - name: matomo
+            service: matomo
+            compose: -f docker-compose.yml -f compose.analytics.yml
     env:
       # Placeholders so `docker compose config` resolves; nothing is started.
       MYSQL_DATABASE: scan
@@ -81,6 +84,8 @@ jobs:
       TYPESENSE_API_KEY: scan-placeholder
       # compose.tls.yml refuses to render without it.
       SERVER_NAME: scan.example.org
+      # compose.analytics.yml refuses to render without it.
+      MATOMO_DB_PASSWORD: scanplaceholder
       COMPOSE_PROJECT_NAME: scan
       COMPOSE_ARGS: ${{ matrix.compose }}
       SERVICE: ${{ matrix.service }}
