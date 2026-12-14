@@ -21,6 +21,9 @@
 #                        if that file does not exist yet)
 #   - caddy_data.tar.gz  Caddy certificates (compose.tls.yml; optional, restored
 #                        only while compose.tls.yml is active)
+#   - matomo_db.sql, matomo_data.tar.gz
+#                        Matomo analytics (compose.analytics.yml; optional,
+#                        restored only while compose.analytics.yml is active)
 
 set -euo pipefail
 umask 077
@@ -118,7 +121,7 @@ if [ -f "$BACKUP_DIR/SHA256SUMS" ]; then
     # making sha256sum read paths outside the backup directory.
     if ! awk '
         NF != 2 || length($1) != 64 || $1 !~ /^[0-9A-Fa-f]+$/ ||
-        $2 !~ /^(BACKUP_FORMAT|omeka_db[.]sql|omeka_media[.]tar[.]gz|omeka_logs[.]tar[.]gz|omeka_modules[.]tar[.]gz|omeka_themes[.]tar[.]gz|omeka_files[.]tar[.]gz|caddy_data[.]tar[.]gz|typesense_data[.]tar[.]gz|sideload[.]tar[.]gz|local[.]config[.]php|images[.]json|[.]env|secrets[/][a-z0-9_]+)$/ ||
+        $2 !~ /^(BACKUP_FORMAT|omeka_db[.]sql|omeka_media[.]tar[.]gz|omeka_logs[.]tar[.]gz|omeka_modules[.]tar[.]gz|omeka_themes[.]tar[.]gz|omeka_files[.]tar[.]gz|caddy_data[.]tar[.]gz|matomo_db[.]sql|matomo_data[.]tar[.]gz|typesense_data[.]tar[.]gz|sideload[.]tar[.]gz|local[.]config[.]php|images[.]json|[.]env|secrets[/][a-z0-9_]+)$/ ||
         seen[$2]++ { exit 1 }
         END { if (!seen["omeka_db.sql"]) exit 1 }
     ' "$BACKUP_DIR/SHA256SUMS"; then
@@ -129,7 +132,7 @@ if [ -f "$BACKUP_DIR/SHA256SUMS" ]; then
     for file in "$BACKUP_DIR"/secrets/*; do
         [ ! -e "$file" ] || secret_artifacts+=("secrets/${file##*/}")
     done
-    for artifact in BACKUP_FORMAT omeka_db.sql omeka_media.tar.gz omeka_logs.tar.gz omeka_modules.tar.gz omeka_themes.tar.gz omeka_files.tar.gz caddy_data.tar.gz typesense_data.tar.gz sideload.tar.gz local.config.php images.json .env "${secret_artifacts[@]}"; do
+    for artifact in BACKUP_FORMAT omeka_db.sql omeka_media.tar.gz omeka_logs.tar.gz omeka_modules.tar.gz omeka_themes.tar.gz omeka_files.tar.gz caddy_data.tar.gz matomo_db.sql matomo_data.tar.gz typesense_data.tar.gz sideload.tar.gz local.config.php images.json .env "${secret_artifacts[@]}"; do
         if [ -f "$BACKUP_DIR/$artifact" ] \
             && ! awk -v name="$artifact" '$2 == name { found = 1 } END { exit !found }' "$BACKUP_DIR/SHA256SUMS"; then
             echo "ERROR: $artifact exists but is not covered by SHA256SUMS." >&2
@@ -213,6 +216,9 @@ MODULES_VOLUME="$(volume_for php /var/www/html/modules)"
 THEMES_VOLUME="$(volume_for php /var/www/html/themes)"
 # Empty unless compose.tls.yml (the bundled Caddy) is active here.
 CADDY_VOLUME="$(volume_for caddy /data)"
+# Empty unless compose.analytics.yml (Matomo) is active here.
+MATOMO_DB_VOLUME="$(volume_for matomo-db /var/lib/mysql)"
+MATOMO_DATA_VOLUME="$(volume_for matomo /var/lib/matomo)"
 TYPESENSE_VOLUME=""
 if [[ "$RESTORE_SEARCH" == true && -f "$BACKUP_DIR/typesense_data.tar.gz" ]]; then
     TYPESENSE_VOLUME="$(volume_for typesense /data)"
@@ -260,7 +266,11 @@ RUNNING="$(cd "$PROJECT_DIR" && docker compose ps --status running --format '{{.
 DATA_EXISTS=false
 RESTORE_CADDY_VOLUME=""
 [[ ! -f "$BACKUP_DIR/caddy_data.tar.gz" ]] || RESTORE_CADDY_VOLUME="$CADDY_VOLUME"
-for volume in "$MEDIA_VOLUME" "$LOGS_VOLUME" "$MYSQL_VOLUME" "$MODULES_VOLUME" "$THEMES_VOLUME" "$RESTORE_CADDY_VOLUME" "$TYPESENSE_VOLUME"; do
+RESTORE_MATOMO_DB_VOLUME=""
+RESTORE_MATOMO_DATA_VOLUME=""
+[[ ! -f "$BACKUP_DIR/matomo_db.sql" ]] || RESTORE_MATOMO_DB_VOLUME="$MATOMO_DB_VOLUME"
+[[ ! -f "$BACKUP_DIR/matomo_data.tar.gz" ]] || RESTORE_MATOMO_DATA_VOLUME="$MATOMO_DATA_VOLUME"
+for volume in "$MEDIA_VOLUME" "$LOGS_VOLUME" "$MYSQL_VOLUME" "$MODULES_VOLUME" "$THEMES_VOLUME" "$RESTORE_CADDY_VOLUME" "$RESTORE_MATOMO_DB_VOLUME" "$RESTORE_MATOMO_DATA_VOLUME" "$TYPESENSE_VOLUME"; do
     if [[ -n "$volume" ]] && docker volume inspect "$volume" >/dev/null 2>&1; then
         DATA_EXISTS=true
     elif [[ -n "$volume" ]] && [[ "$(python3 "$SCRIPT_DIR/compose-settings.py" external "$volume" <<< "$COMPOSE_CONFIG")" == 1 ]]; then
@@ -486,6 +496,45 @@ echo "==> Importing database dump..."
 echo "    Database imported."
 if [[ "$TYPESENSE_RESTORED" != true ]]; then
     echo "==> Rebuild the search index from the restored Omeka database before enabling search for users."
+fi
+
+# --- 7b. Restore Matomo analytics (compose.analytics.yml) ---
+# Before Matomo itself starts (step 8): its directory back into the matomo
+# volume (caches and GeoIP databases are rebuilt by Matomo), then its database
+# dropped, recreated and imported in its own running MySQL. Without
+# compose.analytics.yml there is nowhere to put them; switch the overlay on
+# (with the same MATOMO_DB_PASSWORD) and restore again.
+if [[ -f "$BACKUP_DIR/matomo_db.sql" || -f "$BACKUP_DIR/matomo_data.tar.gz" ]]; then
+    if [[ -z "$MATOMO_DB_VOLUME" || -z "$MATOMO_DATA_VOLUME" ]]; then
+        echo "==> Skipping Matomo archives: compose.analytics.yml is not active here."
+    else
+        (cd "$PROJECT_DIR" && docker compose stop matomo) >/dev/null 2>&1 || true
+        if [ -f "$BACKUP_DIR/matomo_data.tar.gz" ]; then
+            echo "==> Restoring Matomo's configuration..."
+            # 82: www-data in the matomo image, which owns everything there.
+            docker run --rm \
+                -v "$MATOMO_DATA_VOLUME":/data \
+                -v "$BACKUP_DIR":/backup:ro \
+                "$HELPER_IMAGE" sh -eu -c '
+                    find /data -mindepth 1 -maxdepth 1 ! -name misc -exec rm -rf {} +
+                    tar xzf /backup/matomo_data.tar.gz -C /data
+                    chown -R 82:82 /data
+                '
+        fi
+        if [ -f "$BACKUP_DIR/matomo_db.sql" ]; then
+            echo "==> Starting Matomo's database..."
+            (cd "$PROJECT_DIR" && docker compose up -d --wait matomo-db)
+            echo "==> Importing Matomo's database dump..."
+            (cd "$PROJECT_DIR" && docker compose exec -T matomo-db sh -eu -c '
+                exec mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" -e \
+                    "DROP DATABASE IF EXISTS \`$MYSQL_DATABASE\`; CREATE DATABASE \`$MYSQL_DATABASE\` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;"
+            ')
+            (cd "$PROJECT_DIR" && docker compose exec -T matomo-db sh -eu -c \
+                'exec mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"') \
+                < "$BACKUP_DIR/matomo_db.sql"
+            echo "    matomo_db restored."
+        fi
+    fi
 fi
 
 # --- 8. Start all services ---

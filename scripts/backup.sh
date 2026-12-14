@@ -42,6 +42,10 @@
 #   - secrets/<name>     Secret files, when compose.secrets.yml is active
 #   - caddy_data.tar.gz  Caddy's certificates and ACME account key, when
 #                        compose.tls.yml is active
+#   - matomo_db.sql      Matomo's database (visits, reports, users, sites),
+#                        when compose.analytics.yml is active
+#   - matomo_data.tar.gz Matomo's config.ini.php (database password, salt) and
+#                        settings, likewise; without its caches and GeoIP files
 #   - local.config.php   Read-only Omeka deployment configuration
 
 set -euo pipefail
@@ -117,6 +121,8 @@ MODULES_VOLUME="$(volume_for php /var/www/html/modules)"
 THEMES_VOLUME="$(volume_for php /var/www/html/themes)"
 # Empty unless compose.tls.yml (the bundled Caddy) is part of this stack.
 CADDY_VOLUME="$(volume_for caddy /data)"
+# Empty unless compose.analytics.yml (Matomo) is part of this stack.
+MATOMO_DATA_VOLUME="$(volume_for matomo /var/lib/matomo)"
 [[ -n "$MEDIA_VOLUME" && -n "$LOGS_VOLUME" ]] || { echo "Media/logs mounts are required." >&2; exit 1; }
 
 echo "==> Omeka S Backup (quiesce=$QUIESCE)"
@@ -287,6 +293,40 @@ if [[ -n "$CADDY_VOLUME" ]] && docker volume inspect "$CADDY_VOLUME" > /dev/null
         "$HELPER_IMAGE" tar czf /backup/caddy_data.tar.gz -C /data .
 fi
 
+# --- 3d. Matomo analytics (compose.analytics.yml only, live) ---
+# The database with mysqldump --single-transaction, like Omeka's, so visitors
+# keep being counted during the dump; and Matomo's own directory, whose
+# config.ini.php holds the salt that its stored tokens and anonymized IDs
+# depend on. Its caches (tmp/) and the GeoIP databases (re-downloaded by
+# Matomo) are left out. Skipped with a warning when the services are not
+# running: Omeka's own backup must not depend on its analytics.
+if [[ -n "$MATOMO_DATA_VOLUME" ]]; then
+    running="$(cd "$PROJECT_DIR" && docker compose ps --status running --format '{{.Service}}')"
+    if grep -Fxq matomo-db <<< "$running"; then
+        echo "==> Dumping Matomo's database (live, --single-transaction)..."
+        (cd "$PROJECT_DIR" && docker compose exec -T matomo-db sh -eu -c '
+            exec mysqldump -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" \
+                --single-transaction --set-gtid-purged=OFF --no-tablespaces --skip-masking-policies \
+                "$MYSQL_DATABASE"
+        ') > "$BACKUP_DIR/matomo_db.sql"
+        if ! grep -q '^-- Dump completed' < <(tail -c 200 "$BACKUP_DIR/matomo_db.sql"); then
+            echo "ERROR: Matomo's database dump is incomplete." >&2
+            exit 1
+        fi
+        echo "    matomo_db: $(du -h "$BACKUP_DIR/matomo_db.sql" | cut -f1)"
+    else
+        echo "WARNING: matomo-db is not running; Matomo's statistics are NOT in this backup." >&2
+    fi
+    if docker volume inspect "$MATOMO_DATA_VOLUME" > /dev/null 2>&1; then
+        echo "==> Archiving Matomo's configuration..."
+        docker run --rm \
+            -v "$MATOMO_DATA_VOLUME":/data:ro \
+            -v "$BACKUP_DIR":/backup \
+            "$HELPER_IMAGE" tar czf /backup/matomo_data.tar.gz -C /data \
+                --exclude ./tmp --exclude './misc/*.mmdb' .
+    fi
+fi
+
 # --- 4. Search is derived state ---
 # A live tar of Typesense's database is not a supported snapshot. Re-index from
 # Omeka after disaster recovery instead of presenting it as a reliable backup.
@@ -356,7 +396,7 @@ fi
 # This detects interrupted transfers and accidental corruption. It is not an
 # authenticity signature: store the backup off-host and encrypt it separately.
 CHECKSUM_FILES=(BACKUP_FORMAT omeka_db.sql)
-for file in omeka_media.tar.gz omeka_logs.tar.gz omeka_modules.tar.gz omeka_themes.tar.gz caddy_data.tar.gz typesense_data.tar.gz sideload.tar.gz .env local.config.php images.json; do
+for file in omeka_media.tar.gz omeka_logs.tar.gz omeka_modules.tar.gz omeka_themes.tar.gz caddy_data.tar.gz matomo_db.sql matomo_data.tar.gz typesense_data.tar.gz sideload.tar.gz .env local.config.php images.json; do
     [ ! -f "$BACKUP_DIR/$file" ] || CHECKSUM_FILES+=("$file")
 done
 for file in "$BACKUP_DIR"/secrets/*; do

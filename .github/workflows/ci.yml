@@ -130,6 +130,37 @@ jobs:
             docker compose --profile search -f docker-compose.yml -f compose.immutable.yml -f compose.secrets.yml -f compose.tls.yml config --format json \
             | python3 .github/scripts/check-compose.py immutable-secrets-tls
 
+      # compose.analytics.yml: Matomo at /analytics/. Listed after the
+      # immutable and secrets overlays and before compose.tls.yml or
+      # compose.amira.yml. Its one required setting comes from the step env;
+      # Compose must refuse to render without it.
+      - name: Validate Compose security contract (analytics overlay variants)
+        env:
+          MATOMO_DB_PASSWORD: cimatomodbpassword
+        run: |
+          set -euo pipefail
+          docker compose --profile search -f docker-compose.yml -f compose.analytics.yml config --format json \
+            | python3 .github/scripts/check-compose.py analytics
+          docker compose --profile search -f docker-compose.yml -f compose.immutable.yml -f compose.analytics.yml config --format json \
+            | python3 .github/scripts/check-compose.py immutable-analytics
+          env -u MYSQL_PASSWORD -u TYPESENSE_API_KEY SECRETS_DIR=./secrets \
+            docker compose --profile search -f docker-compose.yml -f compose.secrets.yml -f compose.analytics.yml config --format json \
+            | python3 .github/scripts/check-compose.py secrets-analytics
+          docker compose --profile search -f docker-compose.yml -f compose.analytics.yml -f compose.tls.yml config --format json \
+            | python3 .github/scripts/check-compose.py analytics-tls
+          docker compose --profile search --profile sparql -f docker-compose.yml -f compose.analytics.yml -f compose.amira.yml config --format json \
+            | python3 .github/scripts/check-compose.py amira-analytics
+          if env -u MATOMO_DB_PASSWORD docker compose -f docker-compose.yml -f compose.analytics.yml config -q 2>/dev/null; then
+            echo "ERROR: compose.analytics.yml rendered without MATOMO_DB_PASSWORD." >&2
+            exit 1
+          fi
+          # Without the overlay, nothing of Matomo may appear.
+          if docker compose --profile search config --format json | python3 .github/scripts/check-compose.py analytics 2>/dev/null; then
+            echo "ERROR: the analytics contract passed on a stack without compose.analytics.yml." >&2
+            exit 1
+          fi
+          echo "Analytics overlay contract passed; a missing password correctly rejected."
+
       # Caddy would ask the CA for a certificate for "" or for nginx's "_"
       # catch-all and keep failing: Compose must refuse an unset SERVER_NAME,
       # and the contract an explicit "_".
@@ -160,12 +191,18 @@ jobs:
       # a throwaway container from the web target's nginx image, with every
       # upstream absent. Then checks with real requests that the access log
       # carries no Omeka API key and, for AMIRA, that /curator/mcp answers 502
-      # without its service and proxies correctly to a stand-in.
+      # without its service and proxies correctly to a stand-in; for
+      # analytics, that the tracker is inserted only where it belongs and
+      # that /analytics/ serves only Matomo's static files and its three PHP
+      # entry points.
       - name: nginx templates render and pass nginx -t (base)
         run: bash .github/scripts/check-nginx.sh base
 
       - name: nginx templates render and pass nginx -t (base + AMIRA overlay)
         run: bash .github/scripts/check-nginx.sh amira
+
+      - name: nginx templates render and pass nginx -t (base + analytics overlay)
+        run: bash .github/scripts/check-nginx.sh analytics
 
       - name: No curator MCP secrets committed
         run: bash .github/scripts/check-committed-secrets.sh
@@ -177,7 +214,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [base, amira, immutable, secrets, tls]
+        variant: [base, amira, immutable, secrets, tls, analytics]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -197,5 +234,9 @@ jobs:
       # TLS runs base + compose.tls.yml with Caddy's internal CA on the
       # runner's free ports 80/443: redirect, HSTS, Secure cookie, https://
       # URLs from Omeka, and the certificates surviving backup/restore.
+      # Analytics runs base + compose.analytics.yml: Matomo's confinement and
+      # installer at /analytics/, the tracker on a real Omeka page but not the
+      # login page, a visit recorded with the visitor's anonymized address,
+      # and Matomo's database and configuration through backup/restore.
       - name: Smoke test — ${{ matrix.variant }}
         run: bash .github/scripts/smoke.sh "${{ matrix.variant }}"

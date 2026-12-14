@@ -106,6 +106,8 @@ code folder were ever writable, you can
 | `php_sessions` | Who is logged in, so a restart doesn't log everyone out | No |
 | `typesense_data` | The optional search index | No — rebuilt from Omeka |
 | `caddy_data` | HTTPS certificates, only with the [bundled HTTPS](#going-public) | Yes |
+| `matomo_db_data`, `matomo_data` | Visitor statistics and their settings, only with [web analytics](docs/ANALYTICS.md) | Yes |
+| `matomo_static` | Matomo's scripts and images, copied from its image | No |
 
 Your `.env` and your copy of `local.config.php` are ordinary files in this
 folder, and the backup script copies them too.
@@ -262,6 +264,13 @@ module such as [DRESearch](https://github.com/AM-Digital-Research-Environment/DR
    with `omeka-s-cli module:download <release-zip-url>` and `module:install
    DRESearch`. It picks up the connection settings automatically.
 
+**Visitor statistics** with a self-hosted [Matomo](https://matomo.org/) at
+`/analytics/` on your site (`compose.analytics.yml`): page views, visits,
+bounce rate, referrers and search engines, countries, file downloads. No
+cookies, anonymized addresses and nothing sent to a third party; nginx adds the
+tracker to every public page, so Omeka needs no module. About 250 MB of memory,
+no extra DNS name. Off by default; see [docs/ANALYTICS.md](docs/ANALYTICS.md).
+
 **Bulk file imports**: copy the files into `sideload/`, switch on FileSideload,
 set its directory to `/var/www/html/sideload` under **Modules > FileSideload >
 Configure**, and import from the admin interface as normal.
@@ -269,8 +278,8 @@ Configure**, and import from the admin interface as normal.
 **Overlays** are optional Compose files switched on with one `COMPOSE_FILE`
 line in `.env`, in this order: `compose.immutable.yml` (modules and themes
 locked into the image), `compose.secrets.yml` (credentials in files instead of
-`.env`), then your own deployment overlay or `compose.tls.yml` (bundled HTTPS,
-below). See [the overlay order](docs/INSTITUTION_SETUP.md#overlay-order).
+`.env`), `compose.analytics.yml` (visitor statistics), then your own deployment
+overlay or `compose.tls.yml` (bundled HTTPS, below). See [the overlay order](docs/INSTITUTION_SETUP.md#overlay-order).
 
 Every setting is listed in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 

@@ -25,6 +25,7 @@ deployment-specific services — copy the pattern, not the content.
 | `/sparql` (optional) | [`sparql/`](sparql/), [`nginx-sparql-location.conf`](nginx-sparql-location.conf), [`nginx-sparql-limits.conf`](nginx-sparql-limits.conf) | A read-only SPARQL endpoint over the DRE-LinkedData dump, switched on with the `sparql` profile — see [below](#sparql-endpoint) |
 | `/curator/mcp` (optional) | [`compose.amira.yml`](../../compose.amira.yml), [`nginx-curator-mcp-location.conf`](nginx-curator-mcp-location.conf), [`curator-*.example`](curator-omeka-key.example) | An internal MCP endpoint that also serves private records to curators with a personal token, switched on with the `curator` profile — see [below](#curator-mcp-endpoint) |
 | Storage for precomputed visualizations | [`compose.amira.yml`](../../compose.amira.yml) | A `dre_visualizations_private` volume — see [below](#the-visualizations-volume) |
+| `/analytics/` | template's [`compose.analytics.yml`](../../compose.analytics.yml) | Matomo visitor statistics, generic to the template — see [below](#web-analytics) |
 | iframe embedding | `.env` | `FRAME_ANCESTORS` permits the frederickmadore.com domains |
 | MCP version | `.env` | `AMIRA_MCP_VERSION`; leave unset to use the release pinned in [`compose.amira.yml`](../../compose.amira.yml) |
 
@@ -549,6 +550,34 @@ data the dump already offers in compressed form.
 The Oxigraph and Debian base images are pinned by digest in
 [`sparql/Dockerfile`](sparql/Dockerfile), and Dependabot proposes updates. To
 apply one: `docker compose build sparql && docker compose up -d sparql`.
+
+## Web analytics
+
+The template's [`compose.analytics.yml`](../../compose.analytics.yml) adds
+self-hosted Matomo visitor statistics at
+<https://data.africamultiple.uni-bayreuth.de/analytics/>;
+[docs/ANALYTICS.md](../../docs/ANALYTICS.md) covers what it does and why. It
+is not specific to AMIRA, so it lives in the template, not in this directory.
+On AMIRA:
+
+- **`.env`**: the overlay goes before `compose.amira.yml`, and
+  `MATOMO_DB_PASSWORD` holds Matomo's own database password:
+
+  ```bash
+  COMPOSE_FILE=docker-compose.yml:compose.analytics.yml:compose.amira.yml
+  MATOMO_DB_PASSWORD=<openssl rand -hex 24>
+  ```
+
+- **No host change**: everything goes through the existing
+  `data.africamultiple` block's `location /`, no new DNS name or certificate.
+- **The site** is website 1 in Matomo (`MATOMO_SITE_ID` default), with
+  `data.africamultiple.uni-bayreuth.de` as its URL. Geolocation uses the free
+  DB-IP City Lite database, which Matomo downloads monthly.
+- **Memory**: the host has 3.8 GiB; Matomo adds about 250 MB (MySQL ~190M,
+  PHP-FPM ~30M, more while a report is computed), capped at 1 GB. Watch
+  `docker stats` for the first days.
+- **The privacy notice** of the AMIRA site should mention the statistics;
+  check the wording with the university's data protection officer.
 
 ## The visualizations volume
 

@@ -29,22 +29,37 @@
 #                  with Authorization passed through, X-Forwarded-For
 #                  overwritten and caching headers replaced by no-store; the
 #                  reserved OAuth well-known path stays denied.
+#   analytics      the Matomo tracker goes into public HTML once, never into
+#                  /admin, login pages, /analytics/ or non-HTML; /analytics/
+#                  serves only allowlisted static types from Matomo's volume
+#                  and answers 404 for anything else there (configuration,
+#                  PHP sources, PATH_INFO); with no matomo service its PHP
+#                  entry points answer 502 and nginx still starts; with a
+#                  stand-in PHP-FPM only index.php, matomo.php and piwik.php
+#                  run, always the image's own copy, with the visitor's
+#                  address as REMOTE_ADDR and proxy headers blanked.
 #
 # No stack is started: three nginx containers, plus the stand-in for amira, on a
 # throwaway network, all removed on exit. The Omeka, MCP and SPARQL upstreams
 # are absent on purpose, which is also what proves nginx boots without them.
 #
-# Usage: .github/scripts/check-nginx.sh base|amira
+# Usage: .github/scripts/check-nginx.sh base|amira|analytics
 # Needs what Compose needs to render the files: MYSQL_PASSWORD, plus
 # SERVER_NAME for amira (the CI validate job sets both).
 
 set -Eeuo pipefail
 
-variant="${1:?usage: check-nginx.sh base|amira}"
+variant="${1:?usage: check-nginx.sh base|amira|analytics}"
 case "$variant" in
     base) compose_files=(-f docker-compose.yml) ;;
     amira) compose_files=(-f docker-compose.yml -f compose.amira.yml) ;;
-    *) echo "usage: check-nginx.sh base|amira" >&2; exit 2 ;;
+    analytics)
+        compose_files=(-f docker-compose.yml -f compose.analytics.yml)
+        # What compose.analytics.yml requires to render; it never reaches nginx.
+        export MATOMO_DB_PASSWORD="${MATOMO_DB_PASSWORD:-checknginx}"
+        export MATOMO_SITE_ID="${MATOMO_SITE_ID:-7}"
+        ;;
+    *) echo "usage: check-nginx.sh base|amira|analytics" >&2; exit 2 ;;
 esac
 
 cd "$(dirname "$0")/../.."
@@ -150,8 +165,28 @@ for path in \
     mkdir -p "$docroot/$(dirname "$path")"
     echo probe > "$docroot/$path"
 done
+# Static HTML stand-ins for Omeka pages (php is absent): the analytics
+# variant's tracker insertion applies to any text/html the Omeka server sends.
+for path in probe-page.html admin/probe-page.html logout/probe-page.html; do
+    mkdir -p "$docroot/$(dirname "$path")"
+    printf '<!DOCTYPE html><html><head><title>probe</title></head><body>probe</body></html>\n' > "$docroot/$path"
+done
 chmod -R a+rX "$docroot"
 run_args+=(-v "$docroot:/var/www/html:ro")
+if [[ "$variant" == "analytics" ]]; then
+    # Stand-in for the matomo_static volume (a named volume, so not among the
+    # bind mounts above): one file of each kind nginx must serve or refuse.
+    # Matomo's container never copies PHP or configuration there; these prove
+    # nginx would not serve them even if it did.
+    matomo_static="$workdir/matomo-static"
+    for path in matomo.js plugins/Morpheus/images/logo.svg config/config.ini.php \
+        core/Probe.php plugins/Probe/templates/probe.twig tmp/cache/probe.html probe.php; do
+        mkdir -p "$matomo_static/$(dirname "$path")"
+        echo probe > "$matomo_static/$path"
+    done
+    chmod -R a+rX "$matomo_static"
+    run_args+=(-v "$matomo_static:/srv/matomo/analytics:ro")
+fi
 
 docker network create "$network" >/dev/null
 
@@ -493,6 +528,121 @@ if [[ "$variant" == "amira" ]]; then
     body="$(docker exec "$web" curl -gsS http://127.0.0.1/curator/mcp/metrics || true)"
     grep -qF 'uri=' <<< "$body" && fail "/curator/mcp/metrics reached the curator service" \
         || echo "    ok  /curator/mcp/metrics not proxied"
+fi
+
+if [[ "$variant" == "analytics" ]]; then
+    echo "==> Matomo tracker insertion"
+    page="$(docker exec "$web" curl -gsS http://127.0.0.1/probe-page.html || true)"
+    expected='["setTrackerUrl","/analytics/matomo.php"],["setSiteId","'"$MATOMO_SITE_ID"'"]'
+    grep -qF "$expected" <<< "$page" && grep -qF '<script async src="/analytics/matomo.js"></script></head>' <<< "$page" \
+        && echo "    ok  public page gets the tracker (site $MATOMO_SITE_ID)" \
+        || fail "public page lacks the tracker: $page"
+    grep -qF '["disableCookies"]' <<< "$page" && echo "    ok  tracker runs without cookies" \
+        || fail "tracker does not disable cookies: $page"
+    [[ "$(grep -o '/analytics/matomo.js' <<< "$page" | wc -l)" == "1" ]] && echo "    ok  inserted once" \
+        || fail "tracker inserted more or less than once: $page"
+    # /logout, not /login: the /login rate limit above has used up its burst.
+    for path in /admin/probe-page.html /logout/probe-page.html; do
+        page="$(docker exec "$web" curl -gsS "http://127.0.0.1$path" || true)"
+        if grep -qF '</head>' <<< "$page" && ! grep -qF '_paq' <<< "$page"; then
+            echo "    ok  $path left alone"
+        else
+            fail "$path: tracker inserted or </head> lost: $page"
+        fi
+    done
+    body="$(docker exec "$web" curl -gsS "http://127.0.0.1/files/original/$storage_id.pdf" || true)"
+    [[ "$body" == "probe" ]] && echo "    ok  non-HTML untouched" || fail "a PDF was rewritten: $body"
+
+    echo "==> /analytics/ static files and refusals"
+    code="$(docker exec "$web" curl -gsS -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1/analytics || true)"
+    [[ "$code" == "301 http://127.0.0.1/analytics/" ]] && echo "    ok  /analytics -> /analytics/" \
+        || fail "/analytics -> $code, expected 301 to /analytics/"
+    for path in /analytics/matomo.js /analytics/plugins/Morpheus/images/logo.svg; do
+        code="$(request "http://127.0.0.1$path")"
+        [[ "$code" == "200" ]] && echo "    ok  $path -> 200" || fail "$path -> $code, expected 200"
+    done
+    for path in /analytics/config/config.ini.php /analytics/core/Probe.php /analytics/probe.php \
+        /analytics/plugins/Probe/templates/probe.twig /analytics/tmp/cache/probe.html \
+        /analytics/console /analytics/index.php/probe.js /analytics/matomo.php/x \
+        /analytics/.git/config /analytics/../config.ini.php; do
+        code="$(request "http://127.0.0.1$path")"
+        [[ "$code" == "404" ]] && echo "    ok  $path -> 404" || fail "$path -> $code, expected 404"
+    done
+
+    echo "==> /analytics/ PHP with no matomo service"
+    for path in /analytics/ /analytics/index.php /analytics/matomo.php; do
+        code="$(request "http://127.0.0.1$path")"
+        [[ "$code" == "502" ]] && echo "    ok  $path -> 502" || fail "$path -> $code, expected 502"
+    done
+
+    echo "==> /analytics/ PHP with a stand-in PHP-FPM"
+    matomo_image="$(sed -nE 's/^FROM (matomo:[^[:space:]]+) AS matomo$/\1/p' _docker/analytics/Dockerfile)"
+    [[ -n "$matomo_image" ]] || fail "no 'FROM matomo:... AS matomo' stage in _docker/analytics/Dockerfile"
+    mkdir -p "$workdir/matomo-code"
+    # Every script Matomo's code has, as far as nginx can tell: the three
+    # entry points and one that must never run.
+    for script in index matomo piwik probe; do
+        printf '%s\n' '<?php' \
+            'header("Content-Type: text/html");' \
+            'echo "<html><head><title>m</title></head><body>";' \
+            'foreach (["SCRIPT_FILENAME", "SCRIPT_NAME", "REQUEST_METHOD", "REMOTE_ADDR", "HTTPS", "HTTP_X_FORWARDED_FOR", "HTTP_CLIENT_IP", "HTTP_X_REAL_IP", "HTTP_PROXY", "QUERY_STRING"] as $k) {' \
+            '    echo $k, "=[", $_SERVER[$k] ?? "", "] ";' \
+            '}' \
+            'echo "</body></html>";' > "$workdir/matomo-code/$script.php"
+    done
+    chmod -R a+rX "$workdir/matomo-code"
+    # The same stand-in answers for Omeka's php too, so Omeka's pages take
+    # their real route: try_files, then an internal redirect to /index.php.
+    docker run -d --name "$stub" --network "$network" --network-alias matomo --network-alias php \
+        --entrypoint php-fpm -v "$workdir/matomo-code:/usr/src/matomo:ro" \
+        -v "$workdir/matomo-code:/var/www/html:ro" "$matomo_image" >/dev/null
+    # The web nginx caches the earlier "not found" answer for valid=10s.
+    sleep 11
+    response="$(docker exec "$web" curl -gsS 'http://127.0.0.1/analytics/?module=CoreHome' || true)"
+    grep -qF 'SCRIPT_FILENAME=[/usr/src/matomo/index.php] SCRIPT_NAME=[/analytics/index.php]' <<< "$response" \
+        && grep -qF 'QUERY_STRING=[module=CoreHome]' <<< "$response" \
+        && echo "    ok  /analytics/ runs index.php with its query" || fail "/analytics/ not routed to index.php: $response"
+    grep -qF '_paq' <<< "$response" && fail "tracker inserted into Matomo's own page: $response" \
+        || echo "    ok  Matomo's pages are not tracked"
+    # Omeka's own pages, through /index.php: the exclusions must hold after
+    # the internal redirect. (Not /login: its rate limit is spent above.)
+    for path in '/s/probe/item/1' '/s/probe?next=/admin' '/item/1'; do
+        page="$(docker exec "$web" curl -gsS "http://127.0.0.1$path" || true)"
+        if grep -qF 'SCRIPT_FILENAME=[/var/www/html/index.php]' <<< "$page" && grep -qF '_paq' <<< "$page"; then
+            echo "    ok  Omeka page $path tracked"
+        else
+            fail "Omeka page $path not tracked: $page"
+        fi
+    done
+    # (/admin and /logout themselves are directories of the stand-in docroot
+    # here, which nginx redirects with a slash.)
+    for path in /admin/item/1 '/admin/items?x=1' //admin/item /logout/x /forgot-password /create-password/abc /maintenance; do
+        page="$(docker exec "$web" curl -gsS "http://127.0.0.1$path" || true)"
+        if grep -qF 'SCRIPT_FILENAME=[/var/www/html/index.php]' <<< "$page" && ! grep -qF '_paq' <<< "$page"; then
+            echo "    ok  Omeka page $path not tracked"
+        else
+            fail "Omeka page $path tracked or not routed to index.php: $page"
+        fi
+    done
+    for script in index matomo piwik; do
+        response="$(docker exec "$web" curl -gsS -X POST --data 'idsite=1' "http://127.0.0.1/analytics/$script.php" || true)"
+        grep -qF "SCRIPT_FILENAME=[/usr/src/matomo/$script.php] SCRIPT_NAME=[/analytics/$script.php] REQUEST_METHOD=[POST]" <<< "$response" \
+            && echo "    ok  POST /analytics/$script.php runs $script.php" || fail "/analytics/$script.php: $response"
+    done
+    code="$(request http://127.0.0.1/analytics/probe.php)"
+    [[ "$code" == "404" ]] && echo "    ok  any other script -> 404" || fail "/analytics/probe.php -> $code, expected 404"
+    # From the stand-in's own address, inside the trusted proxy range: nginx
+    # takes the visitor from X-Forwarded-For, and Matomo sees only that.
+    response="$(docker exec "$stub" curl -gsS -H 'X-Forwarded-For: 203.0.113.9' -H 'X-Forwarded-Proto: https' \
+        -H 'Client-IP: 198.51.100.1' -H 'X-Real-IP: 198.51.100.2' -H 'Proxy: http://198.51.100.3' \
+        "http://$web/analytics/matomo.php?rec=1" || true)"
+    grep -qF 'REMOTE_ADDR=[203.0.113.9] HTTPS=[on] HTTP_X_FORWARDED_FOR=[] HTTP_CLIENT_IP=[] HTTP_X_REAL_IP=[] HTTP_PROXY=[]' <<< "$response" \
+        && echo "    ok  tracker sees the visitor's address only, proxy headers blanked" \
+        || fail "tracker request not as expected: $response"
+    response="$(docker exec "$web" curl -gsS -H 'X-Forwarded-For: 203.0.113.9' "http://127.0.0.1/analytics/matomo.php" || true)"
+    grep -qF 'REMOTE_ADDR=[127.0.0.1] HTTPS=[]' <<< "$response" \
+        && echo "    ok  X-Forwarded-For from an untrusted client ignored" \
+        || fail "untrusted X-Forwarded-For believed: $response"
 fi
 
 if (( failures > 0 )); then

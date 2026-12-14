@@ -1,0 +1,197 @@
+# Web analytics overlay — Matomo, self-hosted, at /analytics/ on the site.
+#
+# Adds visitor statistics (page views, visits, bounce rate, time on site,
+# entry and exit pages, referrers and search engines, countries, devices, file
+# downloads and outbound links) without cookies and without sending anything
+# to a third party. Off unless this file is listed in COMPOSE_FILE.
+#
+# What it adds:
+#   - matomo     Matomo on PHP-FPM; its code is read-only image content
+#                (_docker/analytics/Dockerfile)
+#   - matomo-db  its own MySQL, built from the same _docker/mysql image as
+#                Omeka's database but separate from it
+#   - in the web nginx:
+#       * /analytics/ on the Omeka site: Matomo's interface, and its tracker
+#         (matomo.js, matomo.php), so visitors' browsers never contact
+#         another host;
+#       * the tracking snippet, inserted before </head> of every public HTML
+#         page Omeka serves (never /admin, login pages or /analytics/), so no
+#         module or theme change is needed.
+#
+# Activate it in .env (full walk-through: docs/ANALYTICS.md):
+#
+#   COMPOSE_FILE=docker-compose.yml:compose.analytics.yml
+#   MATOMO_DB_PASSWORD=...          # openssl rand -hex 24
+#
+# then `docker compose up -d --build`, and run Matomo's installer at
+# https://<your site>/analytics/ at once (see SECURITY below).
+#
+# ORDER: list it after compose.immutable.yml and compose.secrets.yml, and
+# before compose.tls.yml or a deployment overlay such as compose.amira.yml:
+#   COMPOSE_FILE=docker-compose.yml:compose.analytics.yml:compose.tls.yml
+#   COMPOSE_FILE=docker-compose.yml:compose.secrets.yml:compose.analytics.yml:compose.amira.yml
+# It replaces one list the base stack owns, web's NGINX_ENVSUBST_FILTER (to add
+# its own variable); it adds to web's volumes and environment.
+#
+# MEMORY: about 250 MB when idle (MySQL ~200M with its small buffer pool,
+# PHP-FPM ~30M), capped at 1 GB together by default.
+#
+# SECURITY: until Matomo's installer has run, anyone who can reach
+# /analytics/ can run it and choose the superuser. Run it right after the
+# first start.
+
+services:
+  matomo-db:
+    # Omeka's MySQL image (pinned release minus gosu and MySQL Shell), with a
+    # small configuration: Matomo's database stays a few hundred MB for years
+    # on a site of this size.
+    build:
+      context: _docker/mysql
+    command: >-
+      --innodb-buffer-pool-size=${MATOMO_DB_BUFFER_POOL:-64M}
+      --innodb-log-buffer-size=8M
+      --innodb-redo-log-capacity=64M
+      --innodb-flush-method=O_DIRECT
+      --max-connections=20
+      --performance-schema=OFF
+      --skip-log-bin
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_general_ci
+    environment:
+      MYSQL_DATABASE: matomo
+      MYSQL_USER: matomo
+      MYSQL_PASSWORD: ${MATOMO_DB_PASSWORD:?compose.analytics.yml needs MATOMO_DB_PASSWORD in .env (e.g. openssl rand -hex 24)}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - matomo_db_data:/var/lib/mysql:rw
+    networks:
+      - analytics
+    restart: unless-stopped
+    # As Omeka's db: the image's mysql user from the first process on.
+    user: "999:999"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /var/run/mysqld:uid=999,gid=999,mode=0755,size=1M
+      - /tmp:uid=999,gid=999,mode=0700,size=64M
+    deploy:
+      resources:
+        limits:
+          cpus: '${MATOMO_DB_CPU_LIMIT:-0.5}'
+          memory: ${MATOMO_DB_MEMORY_LIMIT:-512M}
+          pids: 256
+        reservations:
+          memory: 128M
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mysqladmin ping -h 127.0.0.1 -u"$$MYSQL_USER" -p"$$MYSQL_PASSWORD" --silent
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  matomo:
+    build:
+      context: _docker/analytics
+      target: matomo
+    depends_on:
+      matomo-db:
+        condition: service_healthy
+    environment:
+      # Read by Matomo's installer to prefill its database step.
+      MATOMO_DATABASE_HOST: matomo-db
+      MATOMO_DATABASE_DBNAME: matomo
+      MATOMO_DATABASE_USERNAME: matomo
+      MATOMO_DATABASE_PASSWORD: ${MATOMO_DB_PASSWORD:?compose.analytics.yml needs MATOMO_DB_PASSWORD in .env}
+      MATOMO_DATABASE_ADAPTER: mysql
+      MATOMO_DATABASE_TABLES_PREFIX: matomo_
+      # Per PHP-FPM worker (four at most); see MATOMO_MEMORY_LIMIT.
+      PHP_MEMORY_LIMIT: ${MATOMO_PHP_MEMORY_LIMIT:-256M}
+    volumes:
+      # Everything Matomo writes (bootstrap.php points it here): its
+      # config.ini.php with the database password and salt, caches, and the
+      # GeoIP databases. Backed up by scripts/backup.sh.
+      - matomo_data:/var/lib/matomo:rw
+      # The static files the web nginx serves under /analytics/, refreshed
+      # from the image at every start. Not backed up.
+      - matomo_static:/srv/matomo-static:rw
+    tmpfs:
+      - /tmp:mode=1777,size=64M
+      # Upstream's image declares a VOLUME here. Nothing uses it (the code is
+      # in /usr/src/matomo); the tmpfs keeps Compose from creating an
+      # anonymous volume for it on every recreate.
+      - /var/www/html:uid=82,gid=82,mode=0755,size=1M
+    networks:
+      # analytics: its database. frontend: reached by the web nginx, and its
+      # own outbound traffic (GeoIP database downloads, mail).
+      - analytics
+      - frontend
+    restart: unless-stopped
+    # www-data in the Alpine image, from the first process on. The code is
+    # owned by another uid, so PHP cannot change it.
+    user: "82:82"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    deploy:
+      resources:
+        limits:
+          cpus: '${MATOMO_CPU_LIMIT:-0.5}'
+          memory: ${MATOMO_MEMORY_LIMIT:-512M}
+          pids: 64
+        reservations:
+          memory: 32M
+    healthcheck:
+      # PHP-FPM accepting connections on its FastCGI port.
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  web:
+    volumes:
+      # http context: the tracking snippet to insert, per request path.
+      - ./_docker/analytics/nginx-analytics-http.conf:/etc/nginx/templates/03-analytics.conf.template:ro
+      # Omeka's server block: /analytics/ and the insertion.
+      - ./_docker/analytics/nginx-analytics-location.conf:/etc/nginx/templates/extra-locations/analytics.conf.template:ro
+      # FastCGI settings shared by the /analytics/ PHP locations.
+      - ./_docker/analytics/nginx-analytics-fastcgi.conf:/etc/nginx/templates/snippets/matomo-fastcgi.conf.template:ro
+      # Matomo's static files, read-only.
+      - matomo_static:/srv/matomo/analytics:ro
+    environment:
+      # The ID of the site in Matomo (1 for the first website created by the
+      # installer).
+      MATOMO_SITE_ID: ${MATOMO_SITE_ID:-1}
+      # The base list plus this overlay's variable. Keep the base names in
+      # step with docker-compose.yml; CI checks that none is lost.
+      NGINX_ENVSUBST_FILTER: ^(SERVER_NAME|FRAME_ANCESTORS|NGINX_TRUSTED_PROXY_CIDR|NGINX_HSTS_MAX_AGE|NGINX_API_RATE_LIMIT|NGINX_API_RATE|MATOMO_SITE_ID)$$
+
+networks:
+  # Matomo's database talks to Matomo and nothing else: no route out.
+  analytics:
+    internal: true
+
+volumes:
+  matomo_db_data:
+    driver: local
+  matomo_data:
+    driver: local
+  matomo_static:
+    driver: local
