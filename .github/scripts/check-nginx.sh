@@ -537,8 +537,9 @@ if [[ "$variant" == "analytics" ]]; then
     grep -qF "$expected" <<< "$page" && grep -qF '<script async src="/analytics/matomo.js"></script></head>' <<< "$page" \
         && echo "    ok  public page gets the tracker (site $MATOMO_SITE_ID)" \
         || fail "public page lacks the tracker: $page"
-    grep -qF '["disableCookies"]' <<< "$page" && echo "    ok  tracker runs without cookies" \
-        || fail "tracker does not disable cookies: $page"
+    grep -qF '["disableCookies"],["disableBrowserFeatureDetection"]' <<< "$page" \
+        && echo "    ok  tracker runs without cookies or browser feature detection" \
+        || fail "tracker does not disable cookies and feature detection: $page"
     [[ "$(grep -o '/analytics/matomo.js' <<< "$page" | wc -l)" == "1" ]] && echo "    ok  inserted once" \
         || fail "tracker inserted more or less than once: $page"
     # /logout, not /login: the /login rate limit above has used up its burst.

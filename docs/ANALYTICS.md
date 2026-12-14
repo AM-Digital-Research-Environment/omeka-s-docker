@@ -19,7 +19,8 @@ visitor ──▶ proxy (host nginx or Caddy) ──▶ web (nginx) ──┬─
 ```
 
 - **The tracker** is inserted by nginx into every public HTML page Omeka sends,
-  just before `</head>`: Matomo's standard snippet with cookies disabled.
+  just before `</head>`: Matomo's standard snippet with cookies and browser
+  feature detection disabled (see [Consent](#consent)).
   Nothing to install in Omeka, and it works with any theme. The admin
   interface, the login, logout and password pages, and Matomo itself are left
   alone.
@@ -85,6 +86,24 @@ visitor ──▶ proxy (host nginx or Caddy) ──▶ web (nginx) ──┬─
   out your own browser, use **Personal > Settings > Exclude your visits using
   a cookie**, or add your institution's network under **Administration >
   Websites > Manage > Excluded IPs**.
+
+## Consent
+
+The tracker stores nothing on visitors' devices (`disableCookies`) and reads
+nothing from them beyond what every page request carries
+(`disableBrowserFeatureDetection`: no screen resolution, browser plugins or
+client hints). Addresses are anonymized before storage and the data stays on
+your server. That is the configuration data protection authorities treat as
+consent-exempt audience measurement (France's CNIL explicitly; in Germany,
+§ 25 TDDDG covers any reading from the device, which is why feature
+detection is off). The cost: Matomo's screen-resolution and browser-plugin
+reports stay empty, and device models and OS versions are less precise in
+Chromium-based browsers; visits, sources, pages, countries, browsers and
+device types are unaffected.
+
+What remains for you: a paragraph in the site's privacy notice, with Matomo's
+opt-out form (**Administration > Privacy > Users opt-out**), and your data
+protection officer's agreement that no consent banner is needed.
 
 ## Search engines and SEO
 
