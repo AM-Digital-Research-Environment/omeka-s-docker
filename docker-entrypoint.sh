@@ -437,8 +437,30 @@ wait_for_db
 # installs create it below, before initializing the database.
 # Checked once here and reused by omeka_install: every omeka-s-cli call boots
 # Omeka, so a second status probe only lengthens each start.
+#
+# One `core:status --json` answers both questions asked here: is Omeka
+# installed, and are core database migrations pending. If it fails (database
+# unreachable, broken config), stop: treating "can't tell" as "not installed"
+# would run the installer against what may be a populated database.
 already_installed=false
-if omeka-s-cli core:status --base-path "${OMEKA_ROOT}" --is-installed; then
+core_needs_migration=false
+if ! core_status=$(omeka-s-cli core:status --base-path "${OMEKA_ROOT}" --json --quiet); then
+    log_error "omeka-s-cli could not read the Omeka S status (database unreachable?)."
+    exit 1
+fi
+# shellcheck disable=SC2016 # PHP source: the $ belong to PHP, not bash
+if ! read -r core_installed core_migration < <(printf '%s' "$core_status" | php -r '
+        $s = json_decode(stream_get_contents(STDIN), true);
+        if (!is_bool($s["installed"] ?? null) || !is_bool($s["needsMigration"] ?? null)) {
+            exit(1);
+        }
+        echo var_export($s["installed"], true), " ", var_export($s["needsMigration"], true), "\n";
+    '); then
+    log_error "Unexpected output from omeka-s-cli core:status: ${core_status}"
+    exit 1
+fi
+core_needs_migration="$core_migration"
+if [[ "$core_installed" == true ]]; then
     already_installed=true
     if [[ ! -f "${OMEKA_ROOT}/files/.immutable-layout-v1" ]]; then
         log_error "Existing Omeka database detected, but the media volume carries"
@@ -453,7 +475,16 @@ else
 fi
 
 omeka_install
-omeka_modules_install
+if [[ "$core_needs_migration" == true ]]; then
+    # After an Omeka core bump (scripts/update-omeka.sh) the migration is a
+    # deliberate admin step. Until it runs, omeka-s-cli (>= 1.0) refuses every
+    # module command, so installing modules would only log one failure each.
+    log_warn "Omeka S database migrations are pending: skipping module installs."
+    log_warn "Apply them in the admin UI or with: docker compose exec php omeka-s-cli core:migrate"
+    log_warn "then restart php so the module step runs."
+else
+    omeka_modules_install
+fi
 omeka_import_vocabularies
 
 if [[ "$fresh_install" == true ]]; then
