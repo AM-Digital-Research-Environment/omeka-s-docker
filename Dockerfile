@@ -459,7 +459,7 @@ chmod -R u=rwX,go=rX "$dst"
 echo "web root: $(find "$dst" -type f | wc -l) files, $(du -sh "$dst" | cut -f1)"
 WEBROOT
 
-FROM nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3 AS web
+FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce AS web
 
 # Pick up Alpine security fixes published after the base image was built (the
 # runtime stage does the same with apt-get upgrade).
