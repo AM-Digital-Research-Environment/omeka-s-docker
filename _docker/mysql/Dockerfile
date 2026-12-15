@@ -19,7 +19,7 @@
 #
 # Pinned by digest. Dependabot watches this directory; the LTS-only rule for
 # the mysql tag lives with it in .github/dependabot.yml.
-FROM mysql:9.7.4@sha256:c9a3824e69ce61f18b2573ec26639904bd83e772e922439523729983d0d12330
+FROM mysql:9.7.4.1@sha256:2649e23cc0ddb47550b1d4159662390e43a2326a190ae40365479ef94bded9c0
 
 # rpm -e removes the package from the rpm database too, so scanners do not
 # report it as installed. --nodeps is not needed: nothing requires it.
