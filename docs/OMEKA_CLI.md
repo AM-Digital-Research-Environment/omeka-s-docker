@@ -93,8 +93,15 @@ docker compose exec php omeka-s-cli core:version
 docker compose exec php omeka-s-cli core:migrate
 
 # Core code upgrades are image builds, not live CLI writes
-bash scripts/update-omeka.sh 4.2.1
+bash scripts/update-omeka.sh 4.3.0
 ```
+
+**Upgrading to 4.3 from the command line:** Omeka S 4.3 adds a **Server URL**
+setting (Admin → Settings), the scheme and host Omeka uses for absolute links
+(IIIF manifests, sitemaps, emails, CLI jobs). Its migration fills it in only
+when run from the web admin's upgrade prompt; `core:migrate` leaves it empty.
+After `core:migrate`, set it to the site's public URL, e.g.
+`https://data.example.org`, without a trailing slash.
 
 ### Vocabularies
 

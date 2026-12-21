@@ -103,7 +103,7 @@ follow it; the full order is in
 ## Updating Omeka
 
 ```bash
-bash scripts/update-omeka.sh 4.2.1
+bash scripts/update-omeka.sh 4.3.0
 ```
 
 **A rollback restores code, not the database.** If a new version of Omeka or of a

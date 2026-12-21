@@ -334,7 +334,7 @@ Updating Omeka S itself:
 ```bash
 bash scripts/update-omeka.sh --dry-run   # see what would change
 bash scripts/update-omeka.sh             # newest release
-bash scripts/update-omeka.sh 4.2.1       # a specific release
+bash scripts/update-omeka.sh 4.3.0       # a specific release
 ```
 
 ## Themes

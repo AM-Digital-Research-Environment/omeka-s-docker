@@ -22,7 +22,7 @@ FROM composer/composer:2.11.4-bin@sha256:d3e0428ae2845c9a97ffc106720a3eacd831672
 FROM php:8.5.13-fpm-trixie@sha256:d553ecd923f2c205b416b0823015d9dc1553ac6f45cc9eda534eccb5fa7fd1d9 AS runtime
 
 ARG OMEKA_ROOT=/var/www/html
-ARG OMEKA_VERSION=4.2.1
+ARG OMEKA_VERSION=4.3.0
 ARG EXTRA_MODULES_FILE=_docker/empty-modules.txt
 ARG EXTRA_THEMES_FILE=_docker/empty-themes.txt
 ARG EXTRA_MODULES=""
@@ -55,7 +55,7 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 # Install PHP extensions
 RUN --mount=type=bind,from=php-extension-installer,source=/usr/bin/install-php-extensions,target=/usr/local/bin/install-php-extensions \
     install-php-extensions \
-    apcu-5.1.28 \
+    apcu-5.2.0 \
     bcmath \
     exif \
     gd \
