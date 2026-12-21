@@ -19,7 +19,7 @@ never needed for day-to-day work.
 
 | Setting | Required | Default | What it does |
 |---------|----------|---------|--------------|
-| `OMEKA_VERSION` | No | `4.2.1` | **rebuild** — which Omeka S release to install. `latest` picks up whatever is newest at build time, which by definition hasn't been tested with this template; you'll get a warning if you use it |
+| `OMEKA_VERSION` | No | `4.3.0` | **rebuild** — which Omeka S release to install. `latest` picks up whatever is newest at build time, which by definition hasn't been tested with this template; you'll get a warning if you use it |
 | `OMEKA_ADMIN_EMAIL` | No | `admin@example.com` | E-mail (and login) of the first admin account. The first start always installs Omeka by itself; with all three admin settings set, it creates exactly this account |
 | `OMEKA_ADMIN_USERNAME` | No | `Admin` | Display name of that first account |
 | `OMEKA_ADMIN_PASSWORD` | No | generated | Its password. Without it (or without the other two) the first install makes up a random password and prints it once in `docker compose logs php` as "Generated admin password": sign in and change it. Used on the first start only: remove all three admin settings from `.env` once the site is up. The site logs a warning at every start while the password is still set |

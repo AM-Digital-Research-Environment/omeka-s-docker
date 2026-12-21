@@ -15,7 +15,7 @@ services:
       dockerfile: Dockerfile
       target: web
       args:
-        OMEKA_VERSION: ${OMEKA_VERSION:-4.2.1}
+        OMEKA_VERSION: ${OMEKA_VERSION:-4.3.0}
         EXTRA_MODULES_FILE: ${EXTRA_MODULES_FILE:-_docker/empty-modules.txt}
         EXTRA_THEMES_FILE: ${EXTRA_THEMES_FILE:-_docker/empty-themes.txt}
         EXTRA_MODULES: ${EXTRA_MODULES:-}
@@ -132,7 +132,7 @@ services:
       args:
         # Core/modules/themes are image content. Changing any of these values
         # requires rebuilding both php and web; the helper scripts do that.
-        OMEKA_VERSION: ${OMEKA_VERSION:-4.2.1}
+        OMEKA_VERSION: ${OMEKA_VERSION:-4.3.0}
         EXTRA_MODULES_FILE: ${EXTRA_MODULES_FILE:-_docker/empty-modules.txt}
         EXTRA_THEMES_FILE: ${EXTRA_THEMES_FILE:-_docker/empty-themes.txt}
         EXTRA_MODULES: ${EXTRA_MODULES:-}
@@ -171,7 +171,7 @@ services:
       # Without that overlay the marker value below is what php receives, and
       # the entrypoint refuses to start with it. Keep in sync with db.
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-compose.secrets.yml-is-not-loaded:${SECRETS_DIR:?You must set MYSQL_PASSWORD in .env (or SECRETS_DIR, with compose.secrets.yml)}}
-      OMEKA_VERSION: ${OMEKA_VERSION:-4.2.1}
+      OMEKA_VERSION: ${OMEKA_VERSION:-4.3.0}
       # First-start only. The entrypoint always installs Omeka on the first
       # start: with all three set it creates this admin, otherwise
       # admin@example.com (or OMEKA_ADMIN_EMAIL) with a random password it

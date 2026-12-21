@@ -43,7 +43,7 @@ curl -fsIL "$release_url" >/dev/null \
     || { echo "Omeka release archive not found: $release_url" >&2; exit 1; }
 
 current="$(sed -nE 's/^[[:space:]]*OMEKA_VERSION=(.*)$/\1/p' .env | tail -n 1)"
-current="${current:-4.2.1}"
+current="${current:-4.3.0}"
 echo "Omeka S: $current -> $version"
 if [[ "$dry_run" == true ]]; then
     echo "Would back up persistent state, update .env, then rebuild PHP and nginx."

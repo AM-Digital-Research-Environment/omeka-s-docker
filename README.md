@@ -179,7 +179,7 @@ This updates the running site in place: no rebuild, no restart.
 
 ```bash
 bash scripts/update-omeka.sh --dry-run   # see what would change
-bash scripts/update-omeka.sh             # newest release, or name one: 4.2.1
+bash scripts/update-omeka.sh             # newest release, or name one: 4.3.0
 ```
 
 The script backs up first, records the new version in `.env`, and rebuilds. If
