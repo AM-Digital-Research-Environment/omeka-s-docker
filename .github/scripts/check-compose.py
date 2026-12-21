@@ -790,7 +790,10 @@ check_secrets()
 
 
 # --- Bundled TLS (compose.tls.yml) --------------------------------------------
-CADDY_IMAGE = re.compile(r"^caddy:2\.[0-9.]+@sha256:[0-9a-f]{64}$")
+CADDY_IMAGE = re.compile(r"^caddy:(2\.[0-9.]+)@sha256:[0-9a-f]{64}$")
+# Optional build stage that recompiles the same release with a current Go
+# toolchain and patched modules (upstream's own builder image, same version).
+CADDY_BUILDER = re.compile(r"^caddy:(2\.[0-9.]+)-builder-alpine@sha256:[0-9a-f]{64}$")
 CADDY_PORTS = {(80, "80", "tcp"), (443, "443", "tcp"), (443, "443", "udp")}
 
 
@@ -809,9 +812,16 @@ def check_tls() -> None:
         if dockerfile.is_file()
         else []
     )
+    final = CADDY_IMAGE.fullmatch(base[-1]) if base else None
     require(
-        len(base) == 1 and CADDY_IMAGE.fullmatch(base[0]) is not None,
+        final is not None,
         "caddy base image must be an exact caddy:2.x release pinned by digest",
+    )
+    builders = [CADDY_BUILDER.fullmatch(image) for image in base[:-1]]
+    require(
+        len(builders) <= 1
+        and all(b is not None and final is not None and b.group(1) == final.group(1) for b in builders),
+        "caddy may only add one build stage: caddy:<same release>-builder-alpine pinned by digest",
     )
     require(caddy.get("cap_drop") == ["ALL"], "caddy must drop exactly ALL capabilities")
     require(not caddy.get("cap_add"), "caddy must not add capabilities")
