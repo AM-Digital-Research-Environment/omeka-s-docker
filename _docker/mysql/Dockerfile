@@ -14,6 +14,11 @@
 #     mysqldump and health checks use mysqladmin. Both come from other
 #     packages and are kept. No package depends on mysql-shell.
 #
+# Oracle Linux packages are also brought up to date: upstream refreshes the
+# image only now and then between MySQL releases, so OS security fixes (glibc,
+# libxml2, ...) published since can be missing from it. The MySQL repositories
+# are left out of that upgrade, so the server stays at the pinned release.
+#
 # The server binary, the entrypoint and every other file are upstream's
 # unchanged.
 #
@@ -24,7 +29,9 @@ FROM mysql:9.7.4.1@sha256:2649e23cc0ddb47550b1d4159662390e43a2326a190ae40365479e
 # rpm -e removes the package from the rpm database too, so scanners do not
 # report it as installed. --nodeps is not needed: nothing requires it.
 RUN rpm -e mysql-shell \
-    && rm -f /usr/local/bin/gosu
+    && rm -f /usr/local/bin/gosu \
+    && microdnf -y upgrade --nodocs --setopt=install_weak_deps=0 --disablerepo='mysql*' \
+    && microdnf clean all
 
 # The image itself runs as mysql (uid/gid 999), the same as the db service's
 # `user: "999:999"`. Started without that override (plain `docker run`), it
