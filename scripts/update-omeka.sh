@@ -43,6 +43,14 @@ curl -fsIL "$release_url" >/dev/null \
     || { echo "Omeka release archive not found: $release_url" >&2; exit 1; }
 
 current="$(sed -nE 's/^[[:space:]]*OMEKA_VERSION=(.*)$/\1/p' .env | tail -n 1)"
+# With no pin in .env, ask the running php container: the build default moves
+# with each release of this repository, so it says nothing about what runs.
+if [[ -z "$current" ]]; then
+    current="$(docker compose exec -T php sh -c \
+        "sed -nE \"s/.*const VERSION = '([^']+)'.*/\\1/p\" /var/www/html/application/Module.php" \
+        2>/dev/null | head -n 1 || true)"
+fi
+# No container either (a fresh checkout): assume the build default.
 current="${current:-4.3.0}"
 echo "Omeka S: $current -> $version"
 if [[ "$dry_run" == true ]]; then
