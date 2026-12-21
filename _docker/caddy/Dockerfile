@@ -38,8 +38,10 @@ FROM caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfb
 
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 
-# The upstream image grants the binary cap_net_bind_service; COPY drops it.
+# The upstream image grants the binary cap_net_bind_service as permitted only
+# (=p, not =ep: an effective bit makes exec fail under cap_drop ALL); COPY
+# drops it, so set it again the same way.
 RUN apk upgrade --no-cache \
     && apk add --no-cache --virtual .setcap libcap \
-    && setcap cap_net_bind_service=+ep /usr/bin/caddy \
+    && setcap cap_net_bind_service=p /usr/bin/caddy \
     && apk del --no-cache .setcap
