@@ -9,17 +9,25 @@
 # gh: line makes it clone the repository at a branch or tag, development tree
 # and git history included. Prefer the release archive where one exists.
 # scripts/update-module.sh rewrites the tag in these URLs to the newest release.
-https://github.com/AM-Digital-Research-Environment/DRESearch/releases/download/v1.49.0/DRESearch.zip
+https://github.com/AM-Digital-Research-Environment/DRESearch/releases/download/v1.50.0/DRESearch.zip
 https://github.com/AM-Digital-Research-Environment/DRE-SEO/releases/download/v1.7.0/DRESeo.zip
 # The repository is DRE-Visualizations; the archive it publishes, and so the
 # module folder it unpacks to, is DreVisualizations. Since v2.29.0 its generated
 # artifacts live on a private volume outside the document root
 # (DRE_VISUALIZATIONS_DATA_DIR in compose.amira.yml), not under this folder.
-https://github.com/AM-Digital-Research-Environment/DRE-Visualizations/releases/download/v2.65.0/DreVisualizations.zip
+https://github.com/AM-Digital-Research-Environment/DRE-Visualizations/releases/download/v2.66.0/DreVisualizations.zip
 # The repository is DRE-LinkedData; the module folder is DRELinkedData. Its dump
 # lives under files/ (already persistent), and /.well-known/void needs the
 # exception in deploy/amira/nginx-well-known-void-location.conf.
-https://github.com/AM-Digital-Research-Environment/DRE-LinkedData/releases/download/v1.3.0/DRELinkedData.zip
+https://github.com/AM-Digital-Research-Environment/DRE-LinkedData/releases/download/v1.4.0/DRELinkedData.zip
+# The repository is DRE-SiteUrls; the module folder is DRESiteUrls. It gives a
+# public site a host of its own (wm2w.africamultiple.uni-bayreuth.de) or drops
+# /s/ from its path. Installed with its rules off: nothing changes until they
+# are switched on under Modules -> DRE Site URLs. A new host also needs DNS, a
+# certificate and server_name in the host nginx, but never SERVER_NAME in .env
+# (see the module's README). It replaces core's site route, like CleanUrl, so
+# the two must not be installed together.
+https://github.com/AM-Digital-Research-Environment/DRE-SiteUrls/releases/download/v0.1.1/DRESiteUrls.zip
 
 # Third-party modules this deployment runs. BulkEdit and Reference depend on
 # Common, which _docker/default-modules.txt already provides. Their latest
