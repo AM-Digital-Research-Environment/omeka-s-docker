@@ -449,7 +449,7 @@ Send a query as `GET /sparql?query=...` or `POST` it, as
 the service description, with the endpoint's public `https://` address put back
 by nginx (Oxigraph, reached over plain HTTP, would state `http://`). A browser
 opening `/sparql` itself is sent to the *Linked open data* page
-(`/s/amira/page/linked-open-data`), which explains the endpoint and runs
+(`/amira/page/linked-open-data`), which explains the endpoint and runs
 example queries. Cross-origin requests are allowed, so browser tools such as
 YASGUI can use the endpoint directly. Results are sent uncompressed:
 compressing them would take the web server's small CPU share, which every page

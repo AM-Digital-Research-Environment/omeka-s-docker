@@ -485,7 +485,7 @@ if [[ "$variant" == "amira" ]]; then
     # by a relative redirect, whether or not the service runs.
     redirect=$(curl -sS -D - -o /dev/null -H 'Accept: text/html' "$url/sparql")
     grep -q '^HTTP/[0-9.]* 303' <<< "$redirect"
-    grep -qi '^location: /s/amira/page/linked-open-data' <<< "$redirect"
+    grep -qi '^location: /amira/page/linked-open-data' <<< "$redirect"
     # The service description's rewrite target is internal.
     [[ "$(probe "$url/sparql-service-description")" == "404" ]]
 else
