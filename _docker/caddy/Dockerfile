@@ -17,6 +17,6 @@
 # root-owned, so a non-root user could not write their certificates;
 # compose.tls.yml has the full reasoning. Trivy's "no non-root USER" check
 # (DS-0002) is waived for this file only, in .trivyignore.yaml.
-FROM caddy:2.11.9@sha256:05d7be1eb161002c57802c6e55758fb833decec4de0ad085a91306d42c7dba41
+FROM caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
 
 RUN apk upgrade --no-cache
