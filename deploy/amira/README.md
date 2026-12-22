@@ -32,7 +32,7 @@ deployment-specific services — copy the pattern, not the content.
 The modules installed for AMIRA are DRESearch, DRE-SEO, DRE-Visualizations
 (which provides the `DreVisualizations` module), DRE-LinkedData (which provides
 the `DRELinkedData` module), DRE-SiteUrls (which provides the `DRESiteUrls`
-module), BulkEdit, Reference, and LocalContexts. [`modules.txt`](modules.txt) is the authoritative list and
+module), BulkEdit, Internationalisation, Reference, and LocalContexts. [`modules.txt`](modules.txt) is the authoritative list and
 explains why each one is pinned the way it is.
 
 Every DRE module and DRE-theme is installed from its published release archive,
