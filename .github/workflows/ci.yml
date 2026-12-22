@@ -184,6 +184,34 @@ jobs:
           fi
           echo "Analytics overlay contract passed; a missing password correctly rejected."
 
+      # compose.amira-chat.yml: /chat/, proxied to the machine that runs the
+      # assistant. Listed last. Its host name is required, a second machine's
+      # address must never be guessed.
+      - name: Validate Compose security contract (AMIRA assistant overlay)
+        env:
+          MATOMO_DB_PASSWORD: cimatomodbpassword
+        run: |
+          set -euo pipefail
+          profiles=(--profile search --profile sparql)
+          AMIRA_CHAT_HOST=chat-host.test docker compose "${profiles[@]}" \
+              -f docker-compose.yml -f compose.amira.yml -f compose.amira-chat.yml config --format json \
+            | python3 .github/scripts/check-compose.py amira-chat
+          AMIRA_CHAT_HOST=chat-host.test docker compose "${profiles[@]}" \
+              -f docker-compose.yml -f compose.analytics.yml -f compose.amira.yml -f compose.amira-chat.yml config --format json \
+            | python3 .github/scripts/check-compose.py amira-analytics-chat
+          if env -u AMIRA_CHAT_HOST docker compose -f docker-compose.yml -f compose.amira.yml -f compose.amira-chat.yml config -q 2>/dev/null; then
+            echo "ERROR: compose.amira-chat.yml rendered without AMIRA_CHAT_HOST." >&2
+            exit 1
+          fi
+          # Anything but a host name would be written into nginx's configuration.
+          if AMIRA_CHAT_HOST='x; proxy_ssl_verify off' docker compose "${profiles[@]}" \
+              -f docker-compose.yml -f compose.amira.yml -f compose.amira-chat.yml config --format json \
+              | python3 .github/scripts/check-compose.py amira-chat 2>/dev/null; then
+            echo "ERROR: AMIRA_CHAT_HOST accepted something that is not a host name." >&2
+            exit 1
+          fi
+          echo "Assistant overlay contract passed; a missing or malformed host name correctly rejected."
+
       # Caddy would ask the CA for a certificate for "" or for nginx's "_"
       # catch-all and keep failing: Compose must refuse an unset SERVER_NAME,
       # and the contract an explicit "_".
@@ -223,6 +251,9 @@ jobs:
             echo "compose.${overlay}.yml"
             "$old" -f docker-compose.yml -f "compose.${overlay}.yml" config -q
           done
+          echo "compose.amira-chat.yml"
+          AMIRA_CHAT_HOST=chat-host.test \
+            "$old" -f docker-compose.yml -f compose.amira.yml -f compose.amira-chat.yml config -q
           echo "compose.secrets.yml"
           env -u MYSQL_PASSWORD -u TYPESENSE_API_KEY SECRETS_DIR=./secrets \
             "$old" --profile search -f docker-compose.yml -f compose.secrets.yml config -q
@@ -241,10 +272,13 @@ jobs:
       - name: nginx templates render and pass nginx -t (base + AMIRA overlay)
         run: bash .github/scripts/check-nginx.sh amira
 
+      - name: nginx templates render and pass nginx -t (AMIRA + assistant overlay)
+        run: bash .github/scripts/check-nginx.sh amira-chat
+
       - name: nginx templates render and pass nginx -t (base + analytics overlay)
         run: bash .github/scripts/check-nginx.sh analytics
 
-      - name: No curator MCP secrets committed
+      - name: No curator MCP or assistant secrets committed
         run: bash .github/scripts/check-committed-secrets.sh
 
   smoke:

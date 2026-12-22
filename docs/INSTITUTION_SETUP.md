@@ -78,7 +78,8 @@ order. Leave out what you do not use.
 | 3 | `compose.secrets.yml` | Swaps the four credentials for files; deployment overlays build on the result |
 | 4 | `compose.analytics.yml` | Adds Matomo and three nginx templates; replaces web's `NGINX_ENVSUBST_FILTER`, so an overlay after it that also extends that list must include `MATOMO_SITE_ID` ([ANALYTICS.md](ANALYTICS.md)) |
 | 5 | Your deployment overlay (`compose.example.yml`, `compose.amira.yml`) | Builds on everything above |
-| 6 | `compose.tls.yml` | Last by convention; it only adds Caddy, unpublishes nginx and sets one php variable |
+| 6 | `compose.amira-chat.yml` | AMIRA only: adds `/chat/`, proxied to another machine; replaces web's `NGINX_ENVSUBST_FILTER` ([deploy/amira](../deploy/amira/README.md#assistant)) |
+| 7 | `compose.tls.yml` | Last by convention; it only adds Caddy, unpublishes nginx and sets one php variable |
 
 ```dotenv
 COMPOSE_FILE=docker-compose.yml:compose.immutable.yml:compose.secrets.yml:compose.example.yml

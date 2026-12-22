@@ -34,6 +34,10 @@ __pycache__/
 # deploy/amira/curator-*.example.
 /deploy/amira/curator-secrets/
 
+# AMIRA assistant: the proxy token and the model machine's certificate
+# (compose.amira-chat.yml). Template: deploy/amira/chat-proxy.conf.example.
+/deploy/amira/chat-secrets/
+
 _docker/restored-local.config.php
 _docker/migrated-local.config.php
 CLAUDE.md

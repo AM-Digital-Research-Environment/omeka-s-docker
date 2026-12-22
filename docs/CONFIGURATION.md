@@ -183,7 +183,7 @@ Per-service memory and CPU caps are covered in
 | Setting | Required | Default | What it does |
 |---------|----------|---------|--------------|
 | `COMPOSE_FILE` | No | — | Switches on overlays and deployment folders, e.g. `docker-compose.yml:compose.amira.yml`. Once set, every `docker compose` command includes it automatically. The order matters: see [overlay order](INSTITUTION_SETUP.md#overlay-order) |
-| `OMEKA_IMAGE_TAG` | With `compose.images.yml` | — | The release whose prebuilt images to run, such as `v2.14.0`; the one you checked out. `OMEKA_IMAGE_REGISTRY` points at another registry |
+| `OMEKA_IMAGE_TAG` | With `compose.images.yml` | — | The release whose prebuilt images to run, such as `v2.15.0`; the one you checked out. `OMEKA_IMAGE_REGISTRY` points at another registry |
 | `COMPOSE_PROFILES` | No | — | Switches on optional services, e.g. `search` |
 | `SECRETS_DIR` | With `compose.secrets.yml` | — | The directory holding the secret files (e.g. `./secrets`). See [file-based secrets](#file-based-secrets-optional) |
 | `AMIRA_MCP_VERSION` | No | see `compose.amira.yml` | AMIRA only: which release of the MCP server to run. Set it with `deploy/amira/update-amira-mcp.sh` |
