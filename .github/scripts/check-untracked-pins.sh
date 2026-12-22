@@ -9,7 +9,7 @@
 #   - Omeka S core           Dockerfile ARG OMEKA_VERSION
 #   - omeka-s-cli            Dockerfile toolfetcher ARG VERSION (+ its SHA)
 #   - APCu                   Dockerfile install-php-extensions apcu-<version>
-#   - GitHub release URLs    _docker/extra-*.txt and, when INCLUDE_AMIRA=true,
+#   - GitHub release URLs    _docker/{default,iiif,extra}-*.txt and, when INCLUDE_AMIRA=true,
 #                            deploy/amira/{modules,themes}.txt
 #
 # Unpinned entries (plain module names, gh: branch clones) resolve to the
@@ -83,7 +83,8 @@ check "APCu" Dockerfile "$apcu" krakjoe/apcu
 
 # --- Release-archive URLs in module/theme manifests -------------------------
 
-manifests=(_docker/extra-modules.txt _docker/extra-themes.txt)
+manifests=(_docker/default-modules.txt _docker/iiif-modules.txt _docker/default-themes.txt
+    _docker/extra-modules.txt _docker/extra-themes.txt)
 if [[ "${INCLUDE_AMIRA:-false}" == "true" ]]; then
     manifests+=(deploy/amira/modules.txt deploy/amira/themes.txt)
 fi

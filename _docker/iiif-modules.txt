@@ -1,0 +1,5 @@
+# Added to the image when ENABLE_IIIF=true. Same syntax and pinning as
+# default-modules.txt.
+https://github.com/Daniel-KM/Omeka-S-module-IiifServer/releases/download/3.6.38/IiifServer-3.6.38.zip
+https://github.com/Daniel-KM/Omeka-S-module-ImageServer/releases/download/3.6.30/ImageServer-3.6.30.zip
+https://github.com/Daniel-KM/Omeka-S-module-Mirador/releases/download/3.4.19-p4.3.0/Mirador-3.4.19-p4.3.0.zip

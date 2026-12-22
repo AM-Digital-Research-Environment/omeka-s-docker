@@ -14,6 +14,7 @@ Quick reference for running an Omeka S site built from this template.
 | Move to a new Omeka S version | `bash scripts/update-omeka.sh` |
 | Change what a *fresh* build starts with | `bash scripts/install-module.sh …` or `install-theme.sh …` |
 | Back up | `bash scripts/backup.sh` |
+| Clear old visitor sessions, rotate the log | `bash scripts/maintenance.sh` (`--dry-run` to look first) |
 | Restore, or move to a new server | `bash scripts/restore.sh <backup-dir>` |
 
 The rule of thumb: **Omeka itself changes by rebuilding; everything else —

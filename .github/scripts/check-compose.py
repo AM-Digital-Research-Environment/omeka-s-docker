@@ -332,6 +332,9 @@ for name in (
     "NGINX_HSTS_MAX_AGE",
     "NGINX_API_RATE_LIMIT",
     "NGINX_API_RATE",
+    "NGINX_LOGIN_RATE",
+    "NGINX_LOGIN_BURST",
+    "UPLOAD_MAX_SIZE",
 ):
     require(name in web_env, f"web must pass {name} through")
     require(
@@ -546,6 +549,32 @@ if is_amira:
             " directly after docker-compose.yml",
         )
 
+# nginx spools each upload to /var/cache/nginx and PHP to TMPDIR. Both have to
+# be on disk: on a tmpfs, uploads fail once it is full, whatever UPLOAD_MAX_SIZE
+# says, and count toward the memory limit until then.
+for name, target, source in (("web", "/var/cache/nginx", "nginx_cache"), ("php", "/var/tmp/omeka", "omeka_tmp")):
+    spool = mounts_at(services[name], target)
+    require(
+        len(spool) == 1 and spool[0].get("type") == "volume" and spool[0].get("source") == source,
+        f"{name} must mount the {source} volume at {target}",
+    )
+    require(target not in tmpfs_targets(services[name]), f"{name} must not cover {target} with a tmpfs")
+require(
+    web_env.get("UPLOAD_MAX_SIZE") == (php_env_all.get("UPLOAD_MAX_SIZE") or "100M"),
+    "nginx and php must get the same UPLOAD_MAX_SIZE",
+)
+require(
+    "localhost/application/asset/" in str(services["web"]["healthcheck"].get("test")),
+    "the web healthcheck must fetch a static file: a page view stores a session row",
+)
+for name in ("db", *(("matomo-db",) if is_analytics else ())):
+    require("--mysqlx=OFF" in str(services[name].get("command")), f"{name} must keep the X Protocol port closed")
+    require(services[name].get("stop_grace_period") == "1m0s", f"{name} needs time to shut down cleanly")
+    require(
+        "PASSWORD" not in str(services[name]["healthcheck"].get("test")),
+        f"{name} healthcheck must not put the password on a command line",
+    )
+
 php_tmpfs = tmpfs_targets(services["php"])
 for target in ("/tmp", "/run/omeka", "/run/php-fpm", "/var/www/.cache"):
     require(target in php_tmpfs, f"php writable tmpfs is missing: {target}")
@@ -712,14 +741,6 @@ def service_secrets(service: dict[str, Any]) -> dict[str, str]:
 
 def check_secrets() -> None:
     top_level = config.get("secrets") or {}
-    # The db healthcheck must work whichever way the password arrives, so it
-    # is checked in every mode: it has to read MYSQL_PASSWORD_FILE when set
-    # and must not require MYSQL_PASSWORD.
-    healthcheck = " ".join(str(part) for part in (services["db"].get("healthcheck") or {}).get("test") or [])
-    require(
-        "MYSQL_PASSWORD_FILE" in healthcheck and "MYSQL_PASSWORD:-" in healthcheck.replace("$$", "$"),
-        "the db healthcheck must read MYSQL_PASSWORD_FILE when set and not require MYSQL_PASSWORD",
-    )
     if not is_secrets:
         # The default stays exactly the .env-based setup.
         require(not top_level, f"{variant} must not define secrets (that is compose.secrets.yml's job)")
@@ -761,7 +782,8 @@ def check_secrets() -> None:
         # Every *_FILE a service reads must point under /run/secrets, and the
         # four replaced variables at exactly their own mounted secret.
         for key, value in service_env.items():
-            if not key.endswith("_FILE"):
+            # Empty is unset (the optional OMEKA_SMTP_PASSWORD_FILE).
+            if not key.endswith("_FILE") or not value:
                 continue
             require(value.startswith("/run/secrets/"), f"{name} {key} must point under /run/secrets/")
             secret = SECRET_VARIABLES.get(key.removesuffix("_FILE"))

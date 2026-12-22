@@ -55,6 +55,7 @@ services:
       --max-connections=20
       --performance-schema=OFF
       --skip-log-bin
+      --mysqlx=OFF
       --character-set-server=utf8mb4
       --collation-server=utf8mb4_general_ci
     environment:
@@ -69,6 +70,7 @@ services:
     restart: unless-stopped
     # As Omeka's db: the image's mysql user from the first process on.
     user: "999:999"
+    stop_grace_period: 1m
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -86,9 +88,7 @@ services:
         reservations:
           memory: 128M
     healthcheck:
-      test:
-        - CMD-SHELL
-        - mysqladmin ping -h 127.0.0.1 -u"$$MYSQL_USER" -p"$$MYSQL_PASSWORD" --silent
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -181,7 +181,7 @@ services:
       MATOMO_SITE_ID: ${MATOMO_SITE_ID:-1}
       # The base list plus this overlay's variable. Keep the base names in
       # step with docker-compose.yml; CI checks that none is lost.
-      NGINX_ENVSUBST_FILTER: ^(SERVER_NAME|FRAME_ANCESTORS|NGINX_TRUSTED_PROXY_CIDR|NGINX_HSTS_MAX_AGE|NGINX_API_RATE_LIMIT|NGINX_API_RATE|MATOMO_SITE_ID)$$
+      NGINX_ENVSUBST_FILTER: ^(SERVER_NAME|FRAME_ANCESTORS|NGINX_TRUSTED_PROXY_CIDR|NGINX_HSTS_MAX_AGE|NGINX_API_RATE_LIMIT|NGINX_API_RATE|NGINX_LOGIN_RATE|NGINX_LOGIN_BURST|UPLOAD_MAX_SIZE|MATOMO_SITE_ID)$$
 
 networks:
   # Matomo's database talks to Matomo and nothing else: no route out.

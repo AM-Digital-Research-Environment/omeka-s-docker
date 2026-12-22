@@ -39,6 +39,9 @@ $rdfImporter = $services->get('Omeka\RdfImporter');
 // vocabularies.json (generic vocabularies); deployment overlays can bind-mount
 // additional manifest + ontology pairs into the same directory (e.g.
 // compose.amira.yml adds dre.json + dre.rdf).
+// OMEKA_SKIP_VOCABULARIES (comma-separated prefixes) leaves some out. Without it
+// a vocabulary deleted in the admin would come back at the next start.
+$skip = array_filter(array_map('trim', explode(',', (string) getenv('OMEKA_SKIP_VOCABULARIES'))));
 $vocabularies = [];
 $manifests = glob($vocabDir . '/*.json') ?: [];
 sort($manifests);
@@ -51,6 +54,10 @@ foreach ($manifests as $manifest) {
     foreach ($entries as $entry) {
         if (!isset($entry['prefix'], $entry['namespace_uri'], $entry['label'], $entry['file'])) {
             fwrite(STDERR, "[WARN] Incomplete vocabulary entry in $manifest\n");
+            continue;
+        }
+        if (in_array($entry['prefix'], $skip, true)) {
+            fwrite(STDOUT, "[SKIP] {$entry['prefix']} is listed in OMEKA_SKIP_VOCABULARIES.\n");
             continue;
         }
         $vocab = [

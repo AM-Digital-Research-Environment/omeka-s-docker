@@ -174,7 +174,9 @@ add your own two ways:
   vocabulary, and is the shortest thing to copy.
 
 Either way they are imported the first time the site starts. Vocabularies already
-imported are left alone on later starts.
+imported are left alone on later starts; one you delete in the admin panel is
+imported again. To leave some out for good, list their prefixes in `.env`:
+`OMEKA_SKIP_VOCABULARIES=frapo,fabio,geo,marcrel` skips all the bundled ones.
 
 ## Deployment overlays
 

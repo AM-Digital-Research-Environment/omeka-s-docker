@@ -30,8 +30,7 @@ https://github.com/AM-Digital-Research-Environment/DRE-LinkedData/releases/downl
 https://github.com/AM-Digital-Research-Environment/DRE-SiteUrls/releases/download/v0.1.1/DRESiteUrls.zip
 
 # Third-party modules this deployment runs. BulkEdit and Reference depend on
-# Common, which _docker/default-modules.txt already provides. Their latest
-# releases match the versions deployed here.
-gh:Daniel-KM/Omeka-S-module-BulkEdit
-gh:Daniel-KM/Omeka-S-module-Reference
-LocalContexts
+# Common, which _docker/default-modules.txt already provides.
+https://github.com/Daniel-KM/Omeka-S-module-BulkEdit/releases/download/3.4.42/BulkEdit-3.4.42.zip
+https://github.com/Daniel-KM/Omeka-S-module-Reference/releases/download/3.4.67/Reference-3.4.67.zip
+https://github.com/omeka-s-modules/LocalContexts/releases/download/v1.1.1/LocalContexts-1.1.1.zip

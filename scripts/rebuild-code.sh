@@ -36,15 +36,10 @@ docker compose version >/dev/null
 
 # By default modules/ and themes/ live on Docker volumes that shadow whatever
 # this rebuild bakes; compose.immutable.yml drops them back into the image.
-if docker compose config --format json 2>/dev/null | python3 -c '
-import json, sys
-config = json.load(sys.stdin)
-mounts = config["services"]["php"].get("volumes", [])
-sys.exit(0 if any(
-    isinstance(m, dict) and m.get("target") == "/var/www/html/modules"
-    for m in mounts
-) else 1)
-' 2>/dev/null; then
+compose_config="$(docker compose config --format json 2>/dev/null || true)"
+layout="$(python3 scripts/compose-settings.py extension-layout <<< "$compose_config" 2>/dev/null || true)"
+source="$(python3 scripts/compose-settings.py image-source <<< "$compose_config" 2>/dev/null || true)"
+if [[ "$layout" == volume ]]; then
     echo "NOTE: modules and themes are admin-managed on Docker volumes, which shadow"
     echo "      the image content built here. This rebuild updates Omeka core, PHP,"
     echo "      and nginx — but NOT modules/themes. Manage those in the admin UI"
@@ -61,11 +56,16 @@ fi
 build_args=()
 [[ "$pull" == true ]] && build_args+=(--pull)
 
-echo "Building matching PHP and nginx images..."
-docker compose build "${build_args[@]}" php web
+if [[ "$source" == pull ]]; then
+    echo "Pulling the published images (compose.images.yml)..."
+    docker compose pull php web db
+else
+    echo "Building matching PHP and nginx images..."
+    docker compose build "${build_args[@]}" php web
+fi
 
 if [[ "$start" != true ]]; then
-    echo "Images built. Running services were not changed."
+    echo "Images ready. Running services were not changed."
     exit 0
 fi
 

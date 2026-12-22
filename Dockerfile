@@ -133,7 +133,8 @@ COPY --chown=www-data:www-data _docker/local.config.php ${OMEKA_ROOT}/config/loc
 RUN rm -f "${OMEKA_ROOT}/config/database.ini" \
     && ln -s /run/omeka/database.ini "${OMEKA_ROOT}/config/database.ini"
 
-COPY --chown=www-data:www-data _docker/default-modules.txt /tmp/default-modules.txt
+COPY --chmod=0755 scripts/manifest-lines.sh /usr/local/bin/manifest-lines
+COPY --chown=www-data:www-data _docker/default-modules.txt _docker/iiif-modules.txt /tmp/
 COPY --chown=www-data:www-data _docker/extra-modules.txt /tmp/operator-modules.txt
 
 # Deployment overlays can bake additional modules into the image by pointing
@@ -143,32 +144,16 @@ COPY --chown=www-data:www-data _docker/extra-modules.txt /tmp/operator-modules.t
 COPY --chown=www-data:www-data ${EXTRA_MODULES_FILE} /tmp/deployment-modules.txt
 
 RUN echo "Asset refresh token: ${OMEKA_ASSET_REFRESH}" \
-    && while IFS= read -r mod || [ -n "$mod" ]; do \
-        mod=$(printf '%s' "$mod" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'); \
-        case "$mod" in ''|'#'*) continue ;; esac; \
-        omeka-s-cli module:download --base-path "$OMEKA_ROOT" "$mod"; \
-    done < /tmp/default-modules.txt \
-    && for list in /tmp/operator-modules.txt /tmp/deployment-modules.txt; do \
-        while IFS= read -r mod || [ -n "$mod" ]; do \
-            mod=$(printf '%s' "$mod" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'); \
-            case "$mod" in ''|'#'*) continue ;; esac; \
-            omeka-s-cli module:download --base-path "$OMEKA_ROOT" --force "$mod"; \
-        done < "$list"; \
-    done \
-    && if [ -n "$EXTRA_MODULES" ]; then \
-        while IFS= read -r mod || [ -n "$mod" ]; do \
-            mod=$(printf '%s' "$mod" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'); \
-            [ -z "$mod" ] || omeka-s-cli module:download --base-path "$OMEKA_ROOT" --force "$mod"; \
-        done < <(printf '%s' "$EXTRA_MODULES" | tr ',' '\n'); \
-    fi \
-    && if [ "$ENABLE_IIIF" = "true" ]; then \
-        for mod in \
-            gh:Daniel-KM/Omeka-S-module-IiifServer \
-            gh:Daniel-KM/Omeka-S-module-ImageServer \
-            gh:Daniel-KM/Omeka-S-module-Mirador; do \
-            omeka-s-cli module:download --base-path "$OMEKA_ROOT" --force "$mod"; \
-        done; \
-    fi \
+    && { \
+        manifest-lines /tmp/default-modules.txt /tmp/operator-modules.txt /tmp/deployment-modules.txt \
+        && manifest-lines --csv "$EXTRA_MODULES" \
+        && if [ "$ENABLE_IIIF" = "true" ]; then manifest-lines /tmp/iiif-modules.txt; fi; \
+    } > /tmp/all-modules.txt \
+    # One failed download fails the build: an image must not silently lack a
+    # module. (exit, because && in a loop body only reports the last one.)
+    && while IFS= read -r mod; do \
+        omeka-s-cli module:download --base-path "$OMEKA_ROOT" --force "$mod" </dev/null || exit 1; \
+    done < /tmp/all-modules.txt \
     # Composer's cache served this layer's runs; it is not image content.
     && rm -rf /var/www/.cache/composer
 
@@ -183,6 +168,7 @@ RUN shopt -s nullglob \
         cp -a "$module_dir" "${OMEKA_ROOT}/modules/${module_name}"; \
     done
 
+COPY --chown=www-data:www-data _docker/default-themes.txt /tmp/default-themes.txt
 COPY --chown=www-data:www-data _docker/extra-themes.txt /tmp/operator-themes.txt
 
 # Deployment overlays add their themes through this build arg, e.g.
@@ -217,27 +203,13 @@ download_theme() {
     [ "$created" = "$target" ] || mv "${OMEKA_ROOT}/themes/${created}" "${OMEKA_ROOT}/themes/${target}"
 }
 
-read_manifest() {
-    while IFS= read -r line || [ -n "$line" ]; do
-        line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-        case "$line" in ''|'#'*) continue ;; esac
-        # shellcheck disable=SC2086 # deliberate split into URI + optional target
-        download_theme $line
-    done < "$1"
-}
-
-download_theme gh:omeka-s-themes/freedom
-download_theme gh:omeka-s-themes/lively
-read_manifest /tmp/operator-themes.txt
-read_manifest /tmp/deployment-themes.txt
-
-if [ -n "${EXTRA_THEMES:-}" ]; then
-    while IFS= read -r theme || [ -n "$theme" ]; do
-        theme="$(printf '%s' "$theme" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-        # shellcheck disable=SC2086 # same "<uri> [target]" syntax as the manifests
-        [ -z "$theme" ] || download_theme $theme
-    done < <(printf '%s' "$EXTRA_THEMES" | tr ',' '\n')
-fi
+{
+    manifest-lines /tmp/default-themes.txt /tmp/operator-themes.txt /tmp/deployment-themes.txt
+    manifest-lines --csv "${EXTRA_THEMES:-}"
+} > /tmp/all-themes.txt
+while read -r uri target; do
+    download_theme "$uri" "$target" </dev/null
+done < /tmp/all-themes.txt
 THEMES
 
 COPY --chown=www-data:www-data _docker/local-themes/ /tmp/local-themes/
@@ -273,11 +245,24 @@ RUN shopt -s nullglob \
     done < /tmp/vendor-security-floors.txt \
     && rm -rf /var/www/.cache/composer
 
-# Persist PHP sessions on a dedicated volume (mounted in docker-compose.yml)
-# instead of the default tmpfs /tmp, so container restarts/recreates no longer
-# wipe everyone's login session and CSRF tokens. The directory is created here
+# Settings that come from .env (mail, session lifetime) are a PHP file of their
+# own, loaded just before local.config.php so that file still wins. Omeka's
+# list of config files is in core code; the build fails if that line ever
+# changes shape rather than ship an image that ignores the settings.
+COPY --chown=www-data:www-data _docker/stack.config.php ${OMEKA_ROOT}/config/stack.config.php
+RUN config="${OMEKA_ROOT}/application/config/application.config.php" \
+    && sed -i "s#^\( *\)OMEKA_PATH . '/config/local.config.php',#\1OMEKA_PATH . '/config/stack.config.php',\n&#" "$config" \
+    && test "$(grep -A1 -F "/config/stack.config.php'," "$config" | grep -cF "/config/local.config.php',")" = 1 \
+    && php -l "$config"
+
+# PHP's own session files go to a dedicated volume (mounted in
+# docker-compose.yml) instead of the default tmpfs /tmp. Omeka keeps its logins
+# and CSRF tokens in the database, so this only holds what runs outside its
+# bootstrap. The directory is created here
 # owned by www-data so the fresh named volume inherits that ownership on first
 # mount — the running container drops CAP_CHOWN and cannot fix it afterwards.
+# /var/tmp/omeka (uploads in progress, see TMPDIR in docker-entrypoint.sh)
+# works the same way.
 # /var/lib/omeka is the same pattern for deployment data that must live OUTSIDE
 # the document root. A module whose generated state is served through Omeka
 # rather than by nginx mounts a private volume under it — see
@@ -290,10 +275,10 @@ RUN shopt -s nullglob \
 # because it runs as www-data with CAP_CHOWN dropped. Creating only the parent
 # is not enough — that was the actual failure when this volume was introduced.
 USER root
-RUN mkdir -p /var/lib/php-sessions /var/lib/omeka/dre-visualizations /run/omeka /run/php-fpm \
-    && chown -R www-data:www-data /var/lib/php-sessions /var/lib/omeka \
+RUN mkdir -p /var/lib/php-sessions /var/lib/omeka/dre-visualizations /var/tmp/omeka /run/omeka /run/php-fpm \
+    && chown -R www-data:www-data /var/lib/php-sessions /var/lib/omeka /var/tmp/omeka \
     && chown www-data:www-data /run/omeka /run/php-fpm \
-    && chmod 700 /var/lib/php-sessions /var/lib/omeka /var/lib/omeka/dre-visualizations \
+    && chmod 700 /var/lib/php-sessions /var/lib/omeka /var/lib/omeka/dre-visualizations /var/tmp/omeka \
     && chmod 700 /run/omeka /run/php-fpm
 COPY <<EOF /usr/local/etc/php/conf.d/92-sessions.ini
 session.save_path = "/var/lib/php-sessions"
@@ -354,11 +339,10 @@ EOF
 # could then exceed the php container's ~1.5 GB limit and get it OOM-killed.
 #
 # memory=256MiB caps the heap pixel cache per conversion. A larger image spills
-# its pixel cache to a file in /tmp — the only writable scratch space, a 256M
-# tmpfs that is itself RAM shared by all workers and PHP's upload temp files.
-# disk=256MiB keeps one conversion within what /tmp can hold, so an oversized
-# image fails cleanly with "cache resources exhausted" instead of filling /tmp
-# under concurrent uploads; map (memory-mapping that file) is subordinate to
+# its pixel cache to a file in the scratch volume (TMPDIR, /var/tmp/omeka) or,
+# where that is not mounted, in /tmp: a 256M tmpfs that is itself RAM.
+# disk=256MiB fits either, so an oversized image fails cleanly with "cache
+# resources exhausted" instead of filling /tmp; map (memory-mapping that file) is subordinate to
 # disk and is set to 512MiB only so it is never the tighter limit.
 #
 # Trade-off: the largest image that still gets thumbnails drops from roughly
@@ -366,8 +350,8 @@ EOF
 # RGBA at Q16 (e.g. a 7000x5000 scan; an A3 page scanned at 600 dpi does not
 # fit). Omeka degrades gracefully: readImage() failing raises
 # CannotCreateThumbnailException, the media is stored without thumbnails and
-# can be re-thumbnailed later. Deployments that ingest larger scans should give
-# ImageMagick a disk-backed temporary-path and a larger disk limit.
+# can be re-thumbnailed later. Deployments that ingest larger scans can raise
+# the disk limit here, as the scratch volume is on disk.
 #
 # Coder and delegate rules stay exactly as Debian ships them (PDF thumbnails go
 # through Ghostscript). The edit is a targeted sed, and the build fails unless

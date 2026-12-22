@@ -23,7 +23,7 @@ class Operations(unittest.TestCase):
         shutil.copytree(REPO / "scripts", self.root / "scripts")
         (self.root / "bin").mkdir()
         (self.root / "_docker").mkdir()
-        for name in ("default-modules", "extra-modules", "extra-themes", "empty-modules", "empty-themes"):
+        for name in ("default-modules", "extra-modules", "default-themes", "extra-themes", "empty-modules", "empty-themes"):
             (self.root / "_docker" / (name + ".txt")).write_text("")
         (self.root / ".env").write_text("MYSQL_PASSWORD=test-only\n")
         (self.root / "_docker/restored-local.config.php").write_text("original config")
@@ -68,6 +68,7 @@ case "$*" in
     done
     printf 'archive fixture' > "$destination/$archive" ;;
   'compose images --format json') echo '[]' ;;
+  *'find /var/www/html/modules'*) printf '%s\n' "${TEST_LIVE_MODULES:-}" ;;
   *'module:update'*|*'module:download'*|*'module:upgrade'*|*'theme:list'*) exit 0 ;;
   *) echo "Unexpected fake Docker command: $*" >&2; exit 93 ;;
 esac
@@ -186,6 +187,7 @@ esac
             "case \"$*\" in", "case \"$*\" in\n  *'module:download'*|*'module:upgrade'*) cat >/dev/null; exit 0 ;;", 1)
         docker.write_text(fake)
         self.env["TEST_LIST_ROWS"] = "| Probe | 1.0 | needs_upgrade |\n| SecondProbe | 1.0 | needs_upgrade |"
+        self.env["TEST_LIVE_MODULES"] = "First\nSecond"
         result = self.run_script("update-extensions.sh", "--no-backup")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         log = self.log.read_text()
@@ -199,16 +201,63 @@ esac
         # pinned module from it downgraded DRESearch and unpacked DRESEO beside DRESeo.
         self.config["services"]["php"]["volumes"] = [{"target": "/var/www/html/modules"}]
         (self.root / "_docker/default-modules.txt").write_text(
-            "https://example.org/v1/DRESeo.zip\ngh:owner/Omeka-S-module-Log\n")
+            "https://example.org/v1/DRESeo.zip\ngh:owner/Omeka-S-module-Log\n"
+            "https://example.org/v2.1.0/CustomVocab-2.1.0.zip\nhttps://example.org/3.4.19-p4.3.0/Mirador-3.4.19-p4.3.0.zip\n")
         self.env["TEST_LIST_ROWS"] = "\n".join([
             "| DRESeo | DRE SEO | active | 0.10.1 | 0.10.1 | 0.10.0 | yes |",
             "| Log | Log | active | 3.4.41 | 3.4.41 | 3.4.40 | yes |",
+            "| CustomVocab | CustomVocab | active | 2.1.0 | 2.1.0 | 2.0.9 | yes |",
+            "| Mirador | Mirador | active | 3.4.19 | 3.4.19 | 3.4.18 | yes |",
             "| Mapping | Mapping | active | 2.0 | 2.0 | 2.1 | yes |",
             "| Current | Current | active | 1.0 | 1.0 | 1.0 | |"])
         result = self.run_script("update-extensions.sh", "--no-backup")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         updates = [l for l in self.log.read_text().splitlines() if "module:update" in l]
         self.assertEqual(updates, ["compose exec -T php omeka-s-cli module:update --base-path /var/www/html Mapping"])
+
+    def test_update_leaves_removed_default_modules_removed(self):
+        self.config["services"]["php"]["volumes"] = [{"target": "/var/www/html/modules"}]
+        self.config["services"]["php"]["build"]["args"] = {"EXTRA_MODULES_FILE": "_docker/empty-modules.txt"}
+        (self.root / "_docker/default-modules.txt").write_text(
+            "https://example.org/v1.1/Kept-1.1.zip\nhttps://example.org/v1.2/Removed-1.2.zip\n")
+        (self.root / "_docker/extra-modules.txt").write_text("https://example.org/v3/Requested.zip\n")
+        self.env["TEST_LIVE_MODULES"] = "Kept\nOther"
+        result = self.run_script("update-extensions.sh", "--no-backup")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        downloads = [l.split()[-1] for l in self.log.read_text().splitlines() if "module:download" in l]
+        self.assertEqual(downloads, ["https://example.org/v1.1/Kept-1.1.zip", "https://example.org/v3/Requested.zip"])
+
+    def test_release_updates_move_the_version_in_the_archive_name(self):
+        shutil.copyfile(REPO / "scripts/update-module.sh", self.root / "scripts/update-module.sh")
+        manifest = self.root / "_docker/default-modules.txt"
+        base = "https://github.com/o/r/releases/download/"
+        manifest.write_text("# pins\n" + base + "v1.7.1/Side-1.7.1.zip\n" + base + "v1.7.1/Plain.zip\n"
+                            + base + "v1.7.1/theme-v1.7.1.zip Target\n")
+        self.write_executable("curl", "#!/bin/bash\n[[ \"$*\" != *api.github.com* ]] || echo '\"tag_name\": \"v1.8.0\"'\n")
+        result = self.run_script("update-module.sh", "--no-rebuild")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(manifest.read_text(), "# pins\n" + base + "v1.8.0/Side-1.8.0.zip\n" + base
+                         + "v1.8.0/Plain.zip\n" + base + "v1.8.0/theme-v1.8.0.zip Target\n")
+
+    def test_backup_hooks_run_and_keep_the_exit_status(self):
+        self.env["BACKUP_ON_FAILURE"] = 'echo "failed $BACKUP_STATUS" > hook.txt; exit 7'
+        self.env["BACKUP_ON_SUCCESS"] = 'echo "done $BACKUP_DIR" > hook.txt'
+        self.assertEqual(self.run_script("backup.sh", "first").returncode, 42)
+        self.assertEqual((self.root / "hook.txt").read_text(), "failed 42\n")
+        self.env["TEST_ARCHIVE_SUCCESS"] = "1"
+        self.assertEqual(self.run_script("backup.sh", "second").returncode, 0)
+        self.assertEqual((self.root / "hook.txt").read_text(), f"done {self.root.resolve()}/second\n")
+
+    def test_restore_warns_when_the_secret_key_differs(self):
+        backup = self.archive()
+        (backup / ".env").write_text('OMEKA_SECRET_KEY="b2xk=" # key\n')
+        self.env["TEST_MISSING_VOLUME"] = "institution-media"
+        self.config["volumes"]["media"]["external"] = True  # stops right after the checks
+        for current, warned in (("OMEKA_SECRET_KEY=bmV3\n", True), ("", True), ("OMEKA_SECRET_KEY=b2xk=\n", False)):
+            (self.root / ".env").write_text("MYSQL_PASSWORD=test-only\n" + current)
+            result = self.run_script("restore.sh", "--force", "backup")
+            self.assertEqual("OMEKA_SECRET_KEY in .env is not the one" in result.stderr, warned, (current, result.stderr))
+            self.assertNotIn("b2xk", result.stdout + result.stderr)
 
     def update_module_args(self, *args):
         (self.root / "scripts/update-module.sh").write_text(
@@ -296,6 +345,10 @@ esac
             (backups / name / "SHA256SUMS").write_text("old fixture")
         (backups / "20260104-010101").mkdir()
         (backups / "20260104-010101" / "BACKUP_INCOMPLETE").touch()
+        # One that died days ago is only disk space.
+        (backups / "20260100-010101").mkdir()
+        (backups / "20260100-010101" / "BACKUP_INCOMPLETE").touch()
+        os.utime(backups / "20260100-010101" / "BACKUP_INCOMPLETE", (1, 1))
         # A differently-named directory is not this script's and must be ignored.
         (backups / "pre-omeka-4.2.1-keepme").mkdir()
         self.env["TEST_ARCHIVE_SUCCESS"] = "1"
@@ -305,7 +358,8 @@ esac
         fresh = [n for n in remaining if n.startswith("2026") and n not in {
             "20260101-010101", "20260102-010101", "20260103-010101", "20260104-010101"}]
         self.assertEqual(len(fresh), 1, f"expected one new snapshot, got {remaining}")
-        self.assertIn("20260104-010101", remaining, "unfinished backup must be spared")
+        self.assertIn("20260104-010101", remaining, "recent unfinished backup must be spared")
+        self.assertNotIn("20260100-010101", remaining, "stale unfinished backup must go")
         self.assertIn("pre-omeka-4.2.1-keepme", remaining, "foreign directory must be spared")
         # Keep 2 complete: the new one plus the newest pre-existing complete one.
         self.assertIn("20260103-010101", remaining)
@@ -717,6 +771,22 @@ class RestorePreflight(unittest.TestCase):
         result = self.restore_with("CREATE TABLE `setting` (`id` int);\n")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("trailer", result.stderr)
+
+
+class Workflows(unittest.TestCase):
+    def test_scan_report_expects_every_image_in_the_matrix(self):
+        workflow = (REPO / ".github/workflows/security.yml").read_text(encoding="utf-8")
+        images = len(re.findall(r"^          - name: \S+\n            service:", workflow, re.MULTILINE))
+        self.assertEqual(re.findall(r'EXPECTED_IMAGES: "(\d+)"', workflow), [str(images)])
+
+    def test_default_extensions_are_pinned(self):
+        pin = re.compile(r"https://github\.com/[^/]+/[^/]+/releases/download/[^/]+/\S+\.zip")
+        for name in ("default-modules", "iiif-modules", "default-themes"):
+            lines = (REPO / "_docker" / (name + ".txt")).read_text(encoding="utf-8").splitlines()
+            entries = [l for l in lines if l.strip() and not l.startswith("#")]
+            self.assertTrue(entries)
+            for entry in entries:
+                self.assertRegex(entry, pin)
 
 
 class PinnedImages(unittest.TestCase):

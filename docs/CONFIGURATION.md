@@ -8,7 +8,7 @@ means running `bash scripts/rebuild-code.sh` rather than just restarting.
 
 | Setting | Required | Default | What it does |
 |---------|----------|---------|--------------|
-| `MYSQL_PASSWORD` | **Yes** | — | Password for Omeka's database user. Pick a long random one. With [file-based secrets](#file-based-secrets-optional) it lives in a file instead |
+| `MYSQL_PASSWORD` | **Yes** | — | Password for Omeka's database user. Pick a long random one, without backslashes or single quotes (MySQL's image mangles them on first start). With [file-based secrets](#file-based-secrets-optional) it lives in a file instead |
 | `MYSQL_DATABASE` | No | `omeka` | Name of the database |
 | `MYSQL_USER` | No | `omeka` | Database user Omeka connects as |
 
@@ -30,12 +30,49 @@ never needed for day-to-day work.
 | `OMEKA_LOCAL_CONFIG` | No | `./_docker/local.config.php` | Path to your copy of Omeka's own configuration file |
 | `OMEKA_SESSION_COOKIE_SECURE` | With HTTPS | `false` (`true` with `compose.tls.yml`) | `true` marks the login cookie *Secure*, so browsers only send it over HTTPS. Set it to `true` whenever the site is served over HTTPS through your own proxy; the [bundled HTTPS overlay](#bundled-https-composetlsyml) does that for you. Leave it `false` for a plain-HTTP install, or logging in stops working |
 | `OMEKA_SESSION_COOKIE_SAMESITE` | No | `Lax` | The login cookie's SameSite policy (`Lax`, `Strict` or `None`). `Lax` suits nearly every site |
+| `OMEKA_SESSION_LIFETIME` | No | 14 days (Omeka's) | Seconds an idle session is kept, signed-in ones included. To get rid of the many anonymous ones without shortening logins, schedule [`scripts/maintenance.sh`](PRODUCTION.md#visitor-sessions-and-logs) instead |
+| `OMEKA_SKIP_VOCABULARIES` | No | — | Prefixes of vocabularies not to import, comma-separated. `frapo,fabio,geo,marcrel` leaves out all the bundled ones |
+| `UPLOAD_MAX_SIZE` | No | `100M` | Largest upload: one form submission with all its files. A number and `K`, `M` or `G`. Sets nginx and PHP together; an HTTPS proxy of your own has its own limit. Unfinished uploads go to disk, so allow for about twice the size in free space. Long uploads also have to finish within PHP's 300 seconds |
+| `COMPOSE_PROJECT_NAME` | Recommended | folder name | Names the containers and volumes. Without it, renaming the folder starts an empty site beside the old data. Set it before the first start; on a running site, only to the name `docker compose ls` shows |
 | `OMEKA_AUTO_INSTALL_MODULES` | No | `true` | At every start, install modules that are present on disk but not yet installed. `false` leaves that to the admin, so a module someone deliberately uninstalled stays uninstalled |
 
 To change Omeka's own settings — thumbnail sizes, where files are stored, how
 much gets logged — copy `_docker/local.config.php`, edit your copy, and point
 `OMEKA_LOCAL_CONFIG` at it. The site can read that file but never writes to it,
 and the backup script always saves whichever copy is actually in use.
+
+## Outgoing e-mail
+
+Omeka sends mail to activate new users and reset passwords, and modules send
+notifications. The stack contains no mail server, so none of it is sent until
+you name one:
+
+| Setting | Required | Default | What it does |
+|---------|----------|---------|--------------|
+| `OMEKA_SMTP_HOST` | For any mail | — | Your mail server. While it is empty, the php log warns at every start |
+| `OMEKA_SMTP_SECURITY` | No | `tls` | `tls` (STARTTLS), `ssl` (TLS from the first byte) or `none` |
+| `OMEKA_SMTP_PORT` | No | `587`, `465` or `25` | Follows `OMEKA_SMTP_SECURITY` |
+| `OMEKA_SMTP_USERNAME`, `OMEKA_SMTP_PASSWORD` | No | — | Leave both empty for a relay that accepts this server without a login |
+| `OMEKA_SMTP_PASSWORD_FILE` | No | — | A file inside the php container to read the password from instead, see below |
+| `OMEKA_MAIL_FROM` | No | the administrator e-mail in Omeka's settings | Sender address. Many servers refuse one that does not belong to the account |
+| `OMEKA_SMTP_HELO` | No | `localhost` | Name to introduce the site with; set the public hostname if the server rejects `localhost` |
+
+Apply with `docker compose up -d php`, then request a password reset for your own
+account at `/forgot-password`. A `mail` section in your own `local.config.php`
+takes precedence over these settings.
+
+To keep the password out of `.env`, for example with `compose.secrets.yml`, add
+the file in a small overlay of your own and set
+`OMEKA_SMTP_PASSWORD_FILE=/run/secrets/smtp_password`:
+
+```yaml
+services:
+  php:
+    secrets: [smtp_password]
+secrets:
+  smtp_password:
+    file: ./secrets/smtp_password
+```
 
 ## Being reachable
 
@@ -47,6 +84,8 @@ and the backup script always saves whichever copy is actually in use.
 | `FRAME_ANCESTORS` | No | `'self'` | Which other websites may embed your site in a frame. Default: only your own. Example: `"'self' https://www.example.org"` |
 | `NGINX_API_RATE_LIMIT` | No | `off` | `on` limits how fast each client may call the REST API (`/api`, `/api-local`): after a burst of 20, requests beyond the rate get `429 Too Many Requests`. Off by default so harvesters and scripts keep working as before. Behind a proxy it only sees real client addresses if `NGINX_TRUSTED_PROXY_CIDR` is right. See [API rate limit](PRODUCTION.md#api-rate-limit) |
 | `NGINX_API_RATE` | No | `10r/s` | The rate when the limit is on, in nginx's `limit_req` notation: `10r/s` (per second) or `600r/m` (per minute) |
+| `NGINX_LOGIN_RATE` | No | `5r/m` | How often one client address may open `/login` or `/forgot-password` after the burst below; more gets `429`. Opening the page counts, not only failed logins |
+| `NGINX_LOGIN_BURST` | No | `3` | Requests allowed at once on top of the first. Raise both when many people sign in from one address, for example `30r/m` and `40` for a class |
 | `NGINX_HSTS_MAX_AGE` | No | `0` | Seconds for a `Strict-Transport-Security` header, which tells browsers to use HTTPS only. Sent only on requests your HTTPS proxy forwarded as HTTPS; `0` sends nothing. Use `31536000` (a year) once HTTPS works — browsers remember it, so don't set it while still testing. You can set HSTS on the proxy instead; don't do both. With `compose.tls.yml` leave it at `0`: Caddy sends the header (`CADDY_HSTS_MAX_AGE`) |
 | `NGINX_TRUSTED_PROXY_CIDR` | No | `172.16.0.0/12` | The one address range whose `X-Forwarded-For`/`X-Forwarded-Proto` headers nginx believes: your proxy as the web container sees it. The default covers Docker's usual bridge networks, including the one the bundled Caddy connects from. If Docker hands out `192.168.x`/`10.x` networks instead, set it to that subnet, or every visitor appears as the proxy and Omeka builds `http://` links. With no proxy at all, use `192.0.2.1/32` |
 
@@ -133,7 +172,9 @@ Search adds little risk:
 | `PHP_PM_MAX_SPARE_SERVERS` | No | `3` | Shut down idle workers above this many |
 | `PHP_PM_MAX_REQUESTS` | No | `500` | Restart a worker after this many requests, so slow memory leaks can't build up |
 
-All five must be whole numbers greater than zero, or the site refuses to start.
+| `DB_BUFFER_POOL` | No | `512M` | MySQL's main cache. About half of `DB_MEMORY_LIMIT`; see [DB_TUNING.md](DB_TUNING.md) |
+
+The five `PHP_PM_*` settings must be whole numbers greater than zero, or the site refuses to start.
 Per-service memory and CPU caps are covered in
 [institution setup](INSTITUTION_SETUP.md#resource-limits).
 
@@ -142,6 +183,7 @@ Per-service memory and CPU caps are covered in
 | Setting | Required | Default | What it does |
 |---------|----------|---------|--------------|
 | `COMPOSE_FILE` | No | — | Switches on overlays and deployment folders, e.g. `docker-compose.yml:compose.amira.yml`. Once set, every `docker compose` command includes it automatically. The order matters: see [overlay order](INSTITUTION_SETUP.md#overlay-order) |
+| `OMEKA_IMAGE_TAG` | With `compose.images.yml` | — | The release whose prebuilt images to run, such as `v2.14.0`; the one you checked out. `OMEKA_IMAGE_REGISTRY` points at another registry |
 | `COMPOSE_PROFILES` | No | — | Switches on optional services, e.g. `search` |
 | `SECRETS_DIR` | With `compose.secrets.yml` | — | The directory holding the secret files (e.g. `./secrets`). See [file-based secrets](#file-based-secrets-optional) |
 | `AMIRA_MCP_VERSION` | No | see `compose.amira.yml` | AMIRA only: which release of the MCP server to run. Set it with `deploy/amira/update-amira-mcp.sh` |
@@ -173,7 +215,7 @@ What it does and does not hide:
   environment. Anyone who can read `/proc/<pid>/environ` inside those
   containers, or run `docker exec`, can still see them — as before.
 - **Command lines:** the admin password is passed to `omeka-s-cli core:install`
-  on first install, and the db healthcheck and backup/restore pass the
+  on first install, and backup/restore pass the
   database password to `mysql -p…` inside the db container, both as before.
 
 ### Setting it up
@@ -265,7 +307,8 @@ put the variables into `.env` again and remove the two lines.
 You should not need to change any of this, but it is worth knowing what you have.
 
 **PHP**
-- 512 MB memory per request, 100 MB uploads, 5-minute limit on long operations
+- 512 MB memory per request, 100 MB uploads (`UPLOAD_MAX_SIZE`), 5-minute limit on long operations
+- Up to 10,000 form fields per request, so long item forms are saved whole
 - Compiled-code and object caching switched on, so pages don't get re-parsed
 - ImageMagick, Ghostscript, and PDF tools available for thumbnails and derivatives
 
@@ -279,7 +322,7 @@ You should not need to change any of this, but it is worth knowing what you have
 - Compression for text, CSS, JavaScript, and JSON
 - Images, fonts, and scripts cached with revalidation, so updates at stable URLs appear
 - Security headers, including control over who may embed your site in a frame
-- The admin login page is limited to 5 attempts per minute, slowing down
-  password guessing
+- The login and password-reset pages are limited to 5 requests per minute, slowing
+  down password guessing (`NGINX_LOGIN_RATE`)
 - Only public files are served — see
   [What the site serves](CUSTOMISING.md#what-the-site-serves)

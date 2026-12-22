@@ -204,6 +204,24 @@ if [ ! -f "$PROJECT_DIR/.env" ]; then
     fi
 fi
 
+# With compose.secrets.yml the key is a file, compared further down. The values
+# themselves are never printed.
+env_value() {
+    sed -nE "s/^[[:space:]]*$1=[[:space:]]*(.*)$/\1/p" "$2" | tail -n 1 \
+        | sed -E "s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/"
+}
+if [ -f "$BACKUP_DIR/.env" ]; then
+    backup_key="$(env_value OMEKA_SECRET_KEY "$BACKUP_DIR/.env")"
+    if [[ -n "$backup_key" && ! -d "$BACKUP_DIR/secrets" ]] \
+        && ! grep -qE '^[[:space:]]*SECRETS_DIR=[^[:space:]]' "$PROJECT_DIR/.env" \
+        && [[ "$backup_key" != "$(env_value OMEKA_SECRET_KEY "$PROJECT_DIR/.env")" ]]; then
+        echo "WARNING: OMEKA_SECRET_KEY in .env is not the one this backup was made with." >&2
+        echo "         Values Omeka encrypted with the backup's key (module API keys and" >&2
+        echo "         similar) stay unreadable until it is put back. Copy that line from:" >&2
+        echo "         $BACKUP_DIR/.env" >&2
+    fi
+fi
+
 # Resolve compose project name for volume prefix
 compose_args=()
 [[ "$RESTORE_SEARCH" != true ]] || compose_args+=(--profile search)

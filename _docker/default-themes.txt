@@ -1,0 +1,4 @@
+# Themes in every image, besides the one Omeka ships. Same syntax and pinning
+# as default-modules.txt; see extra-themes.txt for the optional target directory.
+https://github.com/omeka-s-themes/freedom/releases/download/v1.2.1/freedom-v1.2.1.zip
+https://github.com/omeka-s-themes/lively/releases/download/v1.2.1/lively-v1.2.1.zip

@@ -14,6 +14,13 @@
 # directory grows without limit; prefer this over an `rm -rf` in cron. Where a
 # deduplicating archiver (borg, restic) already holds the history off-host,
 # --keep 1 keeps just the latest staging copy.
+#
+# BACKUP_ON_FAILURE / BACKUP_ON_SUCCESS (in the environment, so on the cron
+# line) are shell commands run at the end, with BACKUP_DIR set. A nightly
+# backup that fails otherwise only says so in a log nobody reads:
+#   BACKUP_ON_FAILURE='echo "backup failed on $(hostname)" | mail -s Backup me@example.org'
+#   BACKUP_ON_SUCCESS='curl -fsS https://hc-ping.example/uuid'   # dead-man switch
+#
 # Database snapshot consistency relies on InnoDB tables and mysqldump's
 # --single-transaction: with InnoDB, mysqldump opens
 # one transaction with a consistent snapshot (START TRANSACTION WITH CONSISTENT
@@ -53,6 +60,15 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# Runs the operator's hook without letting it change the backup's exit status.
+notify() {
+    local status="$1" hook="${BACKUP_ON_SUCCESS:-}"
+    (( status == 0 )) || hook="${BACKUP_ON_FAILURE:-}"
+    [[ -n "$hook" ]] || return 0
+    BACKUP_DIR="${BACKUP_DIR:-}" BACKUP_STATUS="$status" bash -c "$hook" \
+        || echo "WARNING: the BACKUP_ON_* command failed." >&2
+}
+trap 'notify $?' EXIT
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR=""
 QUIESCE=false
@@ -78,7 +94,7 @@ for arg in "$@"; do
         --quiesce) QUIESCE=true ;;
         --keep) expect_keep=true ;;
         --keep=*) KEEP="${arg#--keep=}" ;;
-        -h|--help) echo "Usage: scripts/backup.sh [--quiesce] [--keep N] [backup-directory]"; exit 0 ;;
+        -h|--help) trap - EXIT; echo "Usage: scripts/backup.sh [--quiesce] [--keep N] [backup-directory]"; exit 0 ;;
         -*) echo "Unknown option: $arg" >&2; exit 2 ;;
         *) [[ -z "$BACKUP_DIR" ]] || { echo "Only one backup directory is allowed." >&2; exit 2; }; BACKUP_DIR="$arg" ;;
     esac
@@ -169,6 +185,7 @@ resume_services() {
     if ((${#STOPPED_SERVICES[@]})); then
         (cd "$PROJECT_DIR" && docker compose start "${STOPPED_SERVICES[@]}") || status=1
     fi
+    notify "$status"
     exit "$status"
 }
 trap resume_services EXIT
@@ -223,12 +240,19 @@ if (cd "$PROJECT_DIR" && docker compose exec -T db mysqldump --help 2>/dev/null)
     | grep -- '--skip-masking-policies\|--masking-policies' >/dev/null; then
     MYSQLDUMP_EXTRA_OPTS="--skip-masking-policies"
 fi
+# The `session` table is dumped without its rows. Omeka stores a session for
+# every visit, crawlers included, so on a public site they are hundreds of
+# thousands of rows that expire within days; a restore only logs people out.
+# The structure comes first, so the file still ends with the main dump's
+# completion marker, which is checked below.
 (cd "$PROJECT_DIR" && docker compose exec -T db sh -eu -c "$DB_PASSWORD_SH"'
-    exec mysqldump \
-        -u"$MYSQL_USER" \
-        -p"$pw" \
-        --single-transaction --set-gtid-purged=OFF --routines --triggers --no-tablespaces \
-        $1 \
+    set -- $1 --set-gtid-purged=OFF --no-tablespaces -u"$MYSQL_USER" -p"$pw"
+    if [ "$(mysql -h 127.0.0.1 -u"$MYSQL_USER" -p"$pw" -N -e "SHOW TABLES LIKE \"session\"" "$MYSQL_DATABASE")" = session ]; then
+        mysqldump "$@" --no-data "$MYSQL_DATABASE" session
+    fi
+    exec mysqldump "$@" \
+        --single-transaction --routines --triggers \
+        --ignore-table="$MYSQL_DATABASE.session" \
         "$MYSQL_DATABASE"
 ' sh "$MYSQLDUMP_EXTRA_OPTS") > "$BACKUP_DIR/omeka_db.sql"
 if [ ! -s "$BACKUP_DIR/omeka_db.sql" ]; then
@@ -428,12 +452,18 @@ if [[ "$KEEP" != 0 ]]; then
     complete_kept=0
     for name in "${SNAPSHOTS[@]}"; do
         candidate="$PROJECT_DIR/backups/$name"
-        # Leave unfinished directories alone: one may belong to a concurrent
-        # run, and a stale one is evidence worth keeping for inspection. They
-        # do not count toward the retention total either — an abandoned
-        # directory must not push a good backup out of the window.
+        # Unfinished directories do not count toward the retention total: an
+        # abandoned one must not push a good backup out of the window. A recent
+        # one may belong to a concurrent run or be worth a look, so it stays;
+        # after two days it is only disk space, up to a full backup's worth.
         if [[ -e "$candidate/BACKUP_INCOMPLETE" ]]; then
-            echo "    kept   $name (unfinished — remove it by hand)"
+            if [[ -n "$(find "$candidate/BACKUP_INCOMPLETE" -mmin +2880)" ]]; then
+                rm -rf -- "$candidate"
+                echo "    pruned $name (never finished)"
+                pruned=$((pruned + 1))
+            else
+                echo "    kept   $name (unfinished; pruned once it is two days old)"
+            fi
             continue
         fi
         if (( complete_kept < KEEP )); then

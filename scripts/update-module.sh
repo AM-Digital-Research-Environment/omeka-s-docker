@@ -110,8 +110,10 @@ for manifest in "${manifests[@]}"; do
             continue
         fi
 
-        if ! asset_exists "${prefix}${latest}/${asset}"; then
-            echo "  ${repo}: ${latest} publishes no ${asset}; left at ${tag}" >&2
+        # Many archives carry the version in their name (Common-3.4.98.zip).
+        new_asset="${asset//"${tag#v}"/"${latest#v}"}"
+        if ! asset_exists "${prefix}${latest}/${new_asset}"; then
+            echo "  ${repo}: ${latest} publishes no ${new_asset}; left at ${tag}" >&2
             failed=$((failed + 1))
             printf '%s\n' "$line" >>"$tmp"
             continue
@@ -120,7 +122,7 @@ for manifest in "${manifests[@]}"; do
         echo "  ${repo}: ${tag} -> ${latest}  (${manifest})"
         bumped=$((bumped + 1))
         manifest_changed=true
-        printf '%s\n' "${prefix}${latest}/${asset}${trailing}" >>"$tmp"
+        printf '%s\n' "${prefix}${latest}/${new_asset}${trailing}" >>"$tmp"
     done <"$manifest"
 
     if [[ "$manifest_changed" == true && "$dry_run" != true ]]; then
