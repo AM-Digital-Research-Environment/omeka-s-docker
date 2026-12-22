@@ -31,6 +31,7 @@ jobs:
       contents: read
       packages: write
     strategy:
+      fail-fast: false
       matrix:
         image: [php, web, db]
         arch: [amd64, arm64]
@@ -70,7 +71,14 @@ jobs:
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" \
             -t "$ref" "$CONTEXT"
-          docker push "$ref"
+          # The first push of a new package creates it. When both architectures
+          # do that at the same moment, GHCR answers one of them "denied".
+          for attempt in 1 2 3; do
+            docker push "$ref" && exit 0
+            echo "Push attempt ${attempt} failed."
+            sleep $((attempt * 15))
+          done
+          exit 1
 
   manifest:
     name: Publish ${{ matrix.image }}
