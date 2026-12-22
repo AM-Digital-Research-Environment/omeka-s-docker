@@ -646,7 +646,7 @@ service and no memory here. **Pilot, off by default**: without the overlay in
    ```
 
 6. **Show the button**: in the site's theme settings, *AMIRA assistant*, choose
-   *Signed-in users only* (DRE-theme with that setting is required).
+   *Signed-in users only* (DRE-theme 2.68.0 or later).
 
 No change to the host nginx is needed: its `location /` already covers `/chat/`,
 and the assistant asks it not to buffer.

@@ -5,7 +5,7 @@
 # In .env, with the release you checked out (`git describe --tags`):
 #
 #   COMPOSE_FILE=docker-compose.yml:compose.images.yml
-#   OMEKA_IMAGE_TAG=v2.14.0
+#   OMEKA_IMAGE_TAG=v2.15.0
 #
 # then `docker compose up -d`. To update: check out the new release, set its tag
 # here, and run `bash scripts/rebuild-code.sh`, which pulls instead of building.
