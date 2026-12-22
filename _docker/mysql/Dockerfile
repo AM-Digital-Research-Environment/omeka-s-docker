@@ -19,8 +19,8 @@
 # libxml2, ...) published since can be missing from it. The MySQL repositories
 # are left out of that upgrade, so the server stays at the pinned release.
 #
-# The server binary, the entrypoint and every other file are upstream's
-# unchanged.
+# The server binary, upstream's entrypoint and every other file are unchanged.
+# require-password.sh runs before that entrypoint.
 #
 # Pinned by digest. Dependabot watches this directory; the LTS-only rule for
 # the mysql tag lives with it in .github/dependabot.yml.
@@ -32,6 +32,11 @@ RUN rpm -e mysql-shell \
     && rm -f /usr/local/bin/gosu \
     && microdnf -y upgrade --nodocs --setopt=install_weak_deps=0 --disablerepo='mysql*' \
     && microdnf clean all
+
+COPY --chmod=0755 require-password.sh /usr/local/bin/require-password
+ENTRYPOINT ["require-password"]
+# Setting ENTRYPOINT clears the inherited CMD.
+CMD ["mysqld"]
 
 # The image itself runs as mysql (uid/gid 999), the same as the db service's
 # `user: "999:999"`. Started without that override (plain `docker run`), it

@@ -189,12 +189,13 @@ services:
       MYSQL_HOST: db
       MYSQL_DATABASE: ${MYSQL_DATABASE:-omeka}
       MYSQL_USER: ${MYSQL_USER:-omeka}
-      # Required, unless SECRETS_DIR is set for compose.secrets.yml, which
-      # replaces it with a file. Compose interpolates this file before any
-      # overlay is merged, so the overlay cannot lift the requirement itself.
-      # Without that overlay the marker value below is what php receives, and
-      # the entrypoint refuses to start with it. Keep in sync with db.
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-compose.secrets.yml-is-not-loaded:${SECRETS_DIR:?You must set MYSQL_PASSWORD in .env (or SECRETS_DIR, with compose.secrets.yml)}}
+      # Required, unless compose.secrets.yml replaces it with a file. db and
+      # php refuse to start when it is empty, or when it is the marker below
+      # (SECRETS_DIR set, but that overlay not loaded). Not a ${...:?} check:
+      # Compose interpolates this file before merging, so the overlay could
+      # not lift it, and nesting one here fails before Compose 5.1. Keep in
+      # sync with db.
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-${SECRETS_DIR:+compose.secrets.yml-is-not-loaded}}
       OMEKA_VERSION: ${OMEKA_VERSION:-4.3.0}
       # First-start only. The entrypoint always installs Omeka on the first
       # start: with all three set it creates this admin, otherwise
@@ -339,7 +340,7 @@ services:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-omeka}
       MYSQL_USER: ${MYSQL_USER:-omeka}
       # See the php service: the same expression, so the two cannot differ.
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-compose.secrets.yml-is-not-loaded:${SECRETS_DIR:?You must set MYSQL_PASSWORD in .env (or SECRETS_DIR, with compose.secrets.yml)}}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-${SECRETS_DIR:+compose.secrets.yml-is-not-loaded}}
       MYSQL_RANDOM_ROOT_PASSWORD: "yes"
     networks:
       - backend

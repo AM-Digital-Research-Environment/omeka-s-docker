@@ -37,12 +37,12 @@ jobs:
 
       - name: Shell script syntax
         run: |
-          for script in docker-entrypoint.sh _docker/typesense/entrypoint.sh scripts/*.sh deploy/amira/*.sh deploy/amira/sparql/*.sh .github/scripts/*.sh; do
+          for script in docker-entrypoint.sh _docker/typesense/entrypoint.sh _docker/mysql/require-password.sh scripts/*.sh deploy/amira/*.sh deploy/amira/sparql/*.sh .github/scripts/*.sh; do
             bash -n "$script"
           done
 
       - name: ShellCheck
-        run: shellcheck --severity=warning docker-entrypoint.sh _docker/typesense/entrypoint.sh scripts/*.sh deploy/amira/*.sh deploy/amira/sparql/*.sh .github/scripts/*.sh
+        run: shellcheck --severity=warning docker-entrypoint.sh _docker/typesense/entrypoint.sh _docker/mysql/require-password.sh scripts/*.sh deploy/amira/*.sh deploy/amira/sparql/*.sh .github/scripts/*.sh
 
       - name: Operation failure paths (no containers)
         run: python3 .github/scripts/test-operations.py
@@ -202,13 +202,30 @@ jobs:
 
       # The base stack must still demand MYSQL_PASSWORD when neither it nor
       # SECRETS_DIR is set: plain `cp .env.example .env` users rely on it.
-      - name: Base stack still requires MYSQL_PASSWORD
+      # The oldest Compose the README promises (`!override` needs it). Newer
+      # releases accept syntax that older ones reject, so the runner's own
+      # version proves nothing here.
+      - name: Render every overlay with the oldest supported Compose
+        env:
+          VERSION: v2.24.4
+          SHA256: b506272a7f34ea056e36ba23e83593c491fd8419b0ed30ecacc42fe2eee8c964
+          OMEKA_IMAGE_TAG: v0
+          TYPESENSE_API_KEY: ci
+          MATOMO_DB_PASSWORD: ci
         run: |
-          if env -u MYSQL_PASSWORD docker compose config -q 2>/dev/null; then
-            echo "ERROR: docker compose config succeeded without MYSQL_PASSWORD." >&2
-            exit 1
-          fi
-          echo "Missing MYSQL_PASSWORD correctly rejected."
+          set -euo pipefail
+          old="$RUNNER_TEMP/docker-compose-old"
+          curl -fsSL --retry 3 -o "$old" "https://github.com/docker/compose/releases/download/${VERSION}/docker-compose-linux-x86_64"
+          echo "$SHA256  $old" | sha256sum -c -
+          chmod +x "$old"
+          "$old" config -q
+          for overlay in images immutable tls analytics amira; do
+            echo "compose.${overlay}.yml"
+            "$old" -f docker-compose.yml -f "compose.${overlay}.yml" config -q
+          done
+          echo "compose.secrets.yml"
+          env -u MYSQL_PASSWORD -u TYPESENSE_API_KEY SECRETS_DIR=./secrets \
+            "$old" --profile search -f docker-compose.yml -f compose.secrets.yml config -q
 
       # Renders the nginx templates as Compose mounts them and runs nginx -t in
       # a throwaway container from the web target's nginx image, with every

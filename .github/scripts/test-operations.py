@@ -547,6 +547,32 @@ class SecretFiles(unittest.TestCase):
         self.assertIn("secrets/extra exists but is not covered", result.stderr)
 
 
+class DatabasePasswordGuard(unittest.TestCase):
+    """_docker/mysql/require-password.sh, in front of MySQL's entrypoint."""
+
+    def start(self, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            upstream = Path(tmp, "docker-entrypoint.sh")
+            upstream.write_text('#!/bin/sh\necho "started $*"\n')
+            upstream.chmod(0o755)
+            return subprocess.run(
+                ["sh", str(REPO / "_docker/mysql/require-password.sh"), "mysqld", "--x=1"],
+                env={"PATH": f"{tmp}:/usr/bin:/bin", **env}, capture_output=True, text=True,
+            )
+
+    def test_starts_with_a_password_or_a_file(self):
+        for env in ({"MYSQL_PASSWORD": "x"}, {"MYSQL_PASSWORD_FILE": "/run/secrets/mysql_password"}):
+            result = self.start(**env)
+            self.assertEqual((result.returncode, result.stdout), (0, "started mysqld --x=1\n"), env)
+
+    def test_refuses_a_missing_password_and_the_marker(self):
+        for value, message in (("", "must set MYSQL_PASSWORD"),
+                               ("compose.secrets.yml-is-not-loaded", "not in COMPOSE_FILE")):
+            result = self.start(MYSQL_PASSWORD=value)
+            self.assertEqual((result.returncode, result.stdout), (1, ""), value)
+            self.assertIn(message, result.stderr)
+
+
 class CaddyCertificates(unittest.TestCase):
     """compose.tls.yml: the caddy_data volume travels with the backup."""
 

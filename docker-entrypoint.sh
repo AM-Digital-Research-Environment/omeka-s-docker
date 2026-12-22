@@ -60,14 +60,16 @@ load_secrets() {
         log_error "and recreate the containers: docker compose up -d"
         exit 1
     fi
-    # docker-compose.yml lets SECRETS_DIR stand in for MYSQL_PASSWORD so the
-    # overlay can work; without the overlay this marker is what arrives.
-    if [[ "${MYSQL_PASSWORD:-}" == compose.secrets.yml-is-not-loaded:* ]]; then
+    # docker-compose.yml passes this marker when SECRETS_DIR is set but the
+    # overlay is not loaded. db refuses it too (_docker/mysql).
+    if [[ "${MYSQL_PASSWORD:-}" == compose.secrets.yml-is-not-loaded* ]]; then
         log_error "SECRETS_DIR is set but compose.secrets.yml is not in COMPOSE_FILE."
         log_error "Add it (COMPOSE_FILE=docker-compose.yml:compose.secrets.yml, see .env.example),"
         log_error "or remove SECRETS_DIR and set MYSQL_PASSWORD in .env."
-        log_error "If the database was first initialised by this start, its user now has a"
-        log_error "placeholder password: remove that fresh mysql_data volume before retrying."
+        exit 1
+    fi
+    if [[ -z "${MYSQL_PASSWORD:-}" && -z "${MYSQL_PASSWORD_FILE:-}" ]]; then
+        log_error "You must set MYSQL_PASSWORD in .env."
         exit 1
     fi
     file_env MYSQL_PASSWORD

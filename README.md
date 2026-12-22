@@ -26,8 +26,8 @@ general enough for anyone else to run their own instance from it.
 
 ## Quick start
 
-You need a Linux server (or any machine) with Docker and Docker Compose v2, and
-roughly 4 GB of RAM for a comfortable small-to-medium site.
+You need a Linux server (or any machine) with Docker and Docker Compose 2.24.4 or
+newer (`docker compose version`), and roughly 4 GB of RAM for a comfortable small-to-medium site.
 
 ### Option A: One command, on a fresh Linux server
 

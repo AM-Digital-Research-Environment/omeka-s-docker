@@ -753,7 +753,7 @@ def check_secrets() -> None:
                     f"{name} must not set {variable}_FILE outside compose.secrets.yml",
                 )
         require(
-            not environment(services["php"]).get("MYSQL_PASSWORD", "").startswith("compose.secrets.yml-is-not-loaded:"),
+            not environment(services["php"]).get("MYSQL_PASSWORD", "").startswith("compose.secrets.yml-is-not-loaded"),
             "MYSQL_PASSWORD resolved to the compose.secrets.yml marker: set MYSQL_PASSWORD for this check",
         )
         return
