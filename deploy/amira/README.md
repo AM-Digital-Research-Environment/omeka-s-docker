@@ -595,6 +595,12 @@ service and no memory here. **Pilot, off by default**: without the overlay in
   and adds a secret without which that machine answers nothing.
 - **When the machine is off**, `/chat/` answers `502` or `504`, the theme's chat
   button does not appear, and the rest of the site is unaffected.
+- **Load on this host.** None on Omeka or its database: the assistant searches
+  its own copy of the public records, on the model machine. That copy is
+  refreshed as every AMIRA MCP server does it: a daily check, and a new crawl of
+  the public API (four requests at a time) when something changed, or weekly.
+  nginx passes `/chat/` on without PHP and keeps at most 100 connections open for
+  it, 20 per visitor (`nginx-chat-limits.conf`).
 - **What leaves this host**: the question, the conversation's id, the page's
   language, the browser's usual request headers, and the visitor's address for
   the rate limit. Not Omeka's cookie.

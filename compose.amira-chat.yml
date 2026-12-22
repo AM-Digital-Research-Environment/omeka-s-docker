@@ -21,6 +21,7 @@ services:
   web:
     volumes:
       - ./deploy/amira/nginx-chat-location.conf:/etc/nginx/templates/extra-locations/chat.conf.template:ro
+      - ./deploy/amira/nginx-chat-limits.conf:/etc/nginx/templates/03-chat.conf.template:ro
       # The proxy token, and optionally who may use the pilot.
       - type: bind
         source: ${AMIRA_CHAT_SECRETS_DIR:-./deploy/amira/chat-secrets}/proxy.conf

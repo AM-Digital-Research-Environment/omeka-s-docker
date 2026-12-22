@@ -44,7 +44,8 @@
 #                  nginx still starts; with a stand-in it proxies over verified
 #                  TLS with the path unchanged, the token and the visitor's
 #                  address overwritten and Omeka's cookie withheld; allow/deny
-#                  lines in proxy.conf hold; a machine presenting another
+#                  lines in proxy.conf hold; a visitor's 21st open connection
+#                  gets 429 while the site still answers; a machine presenting another
 #                  certificate for the same name gets nothing.
 #
 # No stack is started: three nginx containers, plus the stand-in for amira, on a
@@ -111,6 +112,7 @@ if [[ "$variant" == "amira-chat" ]]; then
             '    listen 8790 ssl;' \
             '    ssl_certificate /srv/chat/cert.pem;' \
             '    ssl_certificate_key /srv/chat/key.pem;' \
+            '    location = /chat/slow { limit_rate 20; alias /srv/chat/cert.pem; }' \
             '    location / {' \
             '        default_type text/plain;' \
             '        add_header X-Accel-Buffering no always;' \
@@ -633,6 +635,17 @@ if [[ "$variant" == "amira-chat" ]]; then
     [[ "$code" == "403" ]] && echo "    ok  deny line in proxy.conf -> 403" || fail "denied address -> $code, expected 403"
     code="$(docker exec "$web" sh -c "head -c 17000 /dev/zero | curl -s -o /dev/null -w '%{http_code}' --data-binary @- http://127.0.0.1/chat/api/message" || true)"
     [[ "$code" == "413" ]] && echo "    ok  17 kB question -> 413" || fail "17 kB question -> $code, expected 413"
+
+    # 20 answers in progress from one visitor; the site itself must go on.
+    codes="$(docker exec "$web" sh -c 'for i in $(seq 20); do curl -s -m 6 -o /dev/null http://127.0.0.1/chat/slow & done; sleep 2
+        curl -s -o /dev/null -w "%{http_code} " http://127.0.0.1/chat/api/health
+        curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1/probe-page.html; wait' || true)"
+    [[ "$codes" == "429 "* && "$codes" != *" 429" && "$codes" != *" 000" ]] \
+        && echo "    ok  21st open connection of one visitor -> 429, the site still answers (${codes#* })" \
+        || fail "with 20 connections open, /chat/ and the site answered: $codes, expected 429 and not 429"
+    sleep 5
+    code="$(request http://127.0.0.1/chat/api/health)"
+    [[ "$code" == "200" ]] && echo "    ok  and /chat/ answers again once they close" || fail "/chat/ after the connections closed -> $code"
 
     echo "==> /chat/ with another certificate for the same name"
     chat_stub impostor

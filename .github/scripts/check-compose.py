@@ -942,6 +942,7 @@ else:
 
 # --- AMIRA assistant (compose.amira-chat.yml) ---------------------------------
 CHAT_TEMPLATE = "/etc/nginx/templates/extra-locations/chat.conf.template"
+CHAT_LIMITS = "/etc/nginx/templates/03-chat.conf.template"
 CHAT_FILES = ("/etc/nginx/amira-chat/proxy.conf", "/etc/nginx/amira-chat/ca.pem")
 # What the base stack and compose.analytics.yml substitute; the overlay replaces
 # the list, so losing a name would leave a literal ${NAME} in nginx's config.
@@ -955,10 +956,11 @@ ENVSUBST_NAMES = (
 def check_chat() -> None:
     web = services["web"]
     if not is_chat:
-        for target in (CHAT_TEMPLATE, *CHAT_FILES):
+        for target in (CHAT_TEMPLATE, CHAT_LIMITS, *CHAT_FILES):
             require(not mounts_at(web, target), f"{target} must come from compose.amira-chat.yml only")
         return
     require(len(mounts_at(web, CHAT_TEMPLATE)) == 1, "the /chat/ nginx template is missing")
+    require(len(mounts_at(web, CHAT_LIMITS)) == 1, "the /chat/ connection limits are missing")
     for target in CHAT_FILES:
         mount = mounts_at(web, target)
         require(
@@ -988,6 +990,8 @@ def check_chat() -> None:
             "proxy_pass https://$amira_chat:8790$request_uri;",
             "proxy_ssl_verify on;",
             "proxy_ssl_name $amira_chat;",
+            "limit_conn chat_per_client 20;",
+            "limit_conn chat_total 100;",
         ):
             require(directive in lines, f"the /chat/ location must keep `{directive}`")
         require(
