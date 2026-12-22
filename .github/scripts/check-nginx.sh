@@ -40,28 +40,35 @@
 #                  stand-in PHP-FPM only index.php, matomo.php and piwik.php
 #                  run, always the image's own copy, with the visitor's
 #                  address as REMOTE_ADDR and proxy headers blanked.
+#   amira-chat     with the model machine unreachable, /chat/ answers 502 and
+#                  nginx still starts; with a stand-in it proxies over verified
+#                  TLS with the path unchanged, the token and the visitor's
+#                  address overwritten and Omeka's cookie withheld; allow/deny
+#                  lines in proxy.conf hold; a machine presenting another
+#                  certificate for the same name gets nothing.
 #
 # No stack is started: three nginx containers, plus the stand-in for amira, on a
 # throwaway network, all removed on exit. The Omeka, MCP and SPARQL upstreams
 # are absent on purpose, which is also what proves nginx boots without them.
 #
-# Usage: .github/scripts/check-nginx.sh base|amira|analytics
+# Usage: .github/scripts/check-nginx.sh base|amira|amira-chat|analytics
 # Needs what Compose needs to render the files: MYSQL_PASSWORD, plus
-# SERVER_NAME for amira (the CI validate job sets both).
+# SERVER_NAME for amira and amira-chat (the CI validate job sets both).
 
 set -Eeuo pipefail
 
-variant="${1:?usage: check-nginx.sh base|amira|analytics}"
+variant="${1:?usage: check-nginx.sh base|amira|amira-chat|analytics}"
 case "$variant" in
     base) compose_files=(-f docker-compose.yml) ;;
     amira) compose_files=(-f docker-compose.yml -f compose.amira.yml) ;;
+    amira-chat) compose_files=(-f docker-compose.yml -f compose.amira.yml -f compose.amira-chat.yml) ;;
     analytics)
         compose_files=(-f docker-compose.yml -f compose.analytics.yml)
         # What compose.analytics.yml requires to render; it never reaches nginx.
         export MATOMO_DB_PASSWORD="${MATOMO_DB_PASSWORD:-checknginx}"
         export MATOMO_SITE_ID="${MATOMO_SITE_ID:-7}"
         ;;
-    *) echo "usage: check-nginx.sh base|amira|analytics" >&2; exit 2 ;;
+    *) echo "usage: check-nginx.sh base|amira|amira-chat|analytics" >&2; exit 2 ;;
 esac
 
 cd "$(dirname "$0")/../.."
@@ -89,6 +96,35 @@ fail() {
     echo "FAIL: $*" >&2
     failures=$((failures + 1))
 }
+
+if [[ "$variant" == "amira-chat" ]]; then
+    # Two certificates for one name: the machine's, which nginx is given, and
+    # an impostor's.
+    export AMIRA_CHAT_HOST=chat-host.test AMIRA_CHAT_SECRETS_DIR="$workdir/chat-secrets"
+    mkdir -p "$workdir/chat-secrets" "$workdir/chat-stub" "$workdir/chat-impostor"
+    for who in stub impostor; do
+        openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$AMIRA_CHAT_HOST" \
+            -addext "subjectAltName=DNS:$AMIRA_CHAT_HOST" \
+            -keyout "$workdir/chat-$who/key.pem" -out "$workdir/chat-$who/cert.pem" 2>/dev/null
+        printf '%s\n' \
+            'server {' \
+            '    listen 8790 ssl;' \
+            '    ssl_certificate /srv/chat/cert.pem;' \
+            '    ssl_certificate_key /srv/chat/key.pem;' \
+            '    location / {' \
+            '        default_type text/plain;' \
+            '        add_header X-Accel-Buffering no always;' \
+            '        return 200 "uri=$request_uri token=$http_x_amira_chat_proxy ip=$http_x_real_ip cookie=[$http_cookie]\n";' \
+            '    }' \
+            '}' > "$workdir/chat-$who/stub.conf"
+    done
+    cp "$workdir/chat-stub/cert.pem" "$workdir/chat-secrets/ca.pem"
+    printf '%s\n' 'proxy_set_header X-Amira-Chat-Proxy "check-chat-token";' 'deny 127.0.0.2;' \
+        > "$workdir/chat-secrets/proxy.conf"
+    # nginx's root has no DAC_OVERRIDE here, as in production: it reads these
+    # only when their mode lets it.
+    chmod 644 "$workdir"/chat-*/*
+fi
 
 # docker run arguments reproducing the web service as Compose renders it: its
 # bind mounts (the templates), environment (the envsubst values and filter),
@@ -559,6 +595,52 @@ if [[ "$variant" == "amira" ]]; then
     body="$(docker exec "$web" curl -gsS http://127.0.0.1/curator/mcp/metrics || true)"
     grep -qF 'uri=' <<< "$body" && fail "/curator/mcp/metrics reached the curator service" \
         || echo "    ok  /curator/mcp/metrics not proxied"
+fi
+
+if [[ "$variant" == "amira-chat" ]]; then
+    echo "==> /chat/ with the model machine unreachable"
+    code="$(request http://127.0.0.1/chat/widget.js)"
+    [[ "$code" == "502" ]] && echo "    ok  /chat/widget.js -> 502" || fail "/chat/widget.js -> $code, expected 502"
+
+    chat_stub() {
+        docker rm -fv "$stub" >/dev/null 2>&1 || true
+        docker run -d --name "$stub" --network "$network" --network-alias "$AMIRA_CHAT_HOST" \
+            -v "$workdir/chat-$1:/srv/chat:ro" \
+            -v "$workdir/chat-$1/stub.conf:/etc/nginx/conf.d/default.conf:ro" "$image" >/dev/null
+        # The web nginx caches the previous DNS answer for valid=10s.
+        sleep 11
+    }
+
+    echo "==> /chat/ with a stand-in model machine"
+    chat_stub stub
+    response="$(docker exec "$web" curl -gsS -D - -H 'X-Amira-Chat-Proxy: forged' \
+        -H 'X-Real-IP: 203.0.113.9' -H 'Cookie: omeka=session' \
+        'http://127.0.0.1/chat/widget.js?probe=1' || true)"
+    grep -q '^HTTP/1.1 200' <<< "$response" && echo "    ok  proxied over verified TLS (200)" || fail "not proxied: $response"
+    grep -qF 'uri=/chat/widget.js?probe=1 ' <<< "$response" && echo "    ok  path and query unchanged, *.js included" \
+        || fail "upstream did not see /chat/widget.js?probe=1: $response"
+    grep -qF 'token=check-chat-token ' <<< "$response" && echo "    ok  proxy token set, the client's ignored" \
+        || fail "the proxy token did not reach the upstream, or a client can set it: $response"
+    grep -qF 'ip=127.0.0.1 ' <<< "$response" && echo "    ok  X-Real-IP overwritten" \
+        || fail "X-Real-IP was not overwritten with the client address: $response"
+    grep -qF 'cookie=[]' <<< "$response" && echo "    ok  Omeka's cookie withheld" \
+        || fail "the site's cookie reached the model machine: $response"
+    grep -qi '^x-accel-buffering: no' <<< "$response" && echo "    ok  X-Accel-Buffering passed on" \
+        || fail "X-Accel-Buffering did not reach the client, so the TLS nginx in front would buffer answers: $response"
+    grep -qi '^x-content-type-options: nosniff' <<< "$response" && echo "    ok  server-level security headers kept" \
+        || fail "the /chat/ location dropped the server-level security headers: $response"
+    code="$(request --interface 127.0.0.2 http://127.0.0.1/chat/api/health)"
+    [[ "$code" == "403" ]] && echo "    ok  deny line in proxy.conf -> 403" || fail "denied address -> $code, expected 403"
+    code="$(docker exec "$web" sh -c "head -c 17000 /dev/zero | curl -s -o /dev/null -w '%{http_code}' --data-binary @- http://127.0.0.1/chat/api/message" || true)"
+    [[ "$code" == "413" ]] && echo "    ok  17 kB question -> 413" || fail "17 kB question -> $code, expected 413"
+
+    echo "==> /chat/ with another certificate for the same name"
+    chat_stub impostor
+    code="$(request http://127.0.0.1/chat/api/health)"
+    [[ "$code" == "502" ]] && echo "    ok  refused (502)" || fail "an unknown certificate was accepted -> $code, expected 502"
+    web_log="$(docker logs "$web" 2>&1)"
+    grep -q 'SSL certificate verify error' <<< "$web_log" && echo "    ok  because of the certificate" \
+        || fail "nginx did not log a certificate verify error"
 fi
 
 if [[ "$variant" == "analytics" ]]; then

@@ -24,6 +24,7 @@ deployment-specific services — copy the pattern, not the content.
 | Search | base `docker-compose.yml` | Switched on with `COMPOSE_PROFILES=search`, used by the DRESearch module |
 | `/sparql` (optional) | [`sparql/`](sparql/), [`nginx-sparql-location.conf`](nginx-sparql-location.conf), [`nginx-sparql-limits.conf`](nginx-sparql-limits.conf) | A read-only SPARQL endpoint over the DRE-LinkedData dump, switched on with the `sparql` profile — see [below](#sparql-endpoint) |
 | `/curator/mcp` (optional) | [`compose.amira.yml`](../../compose.amira.yml), [`nginx-curator-mcp-location.conf`](nginx-curator-mcp-location.conf), [`curator-*.example`](curator-omeka-key.example) | An internal MCP endpoint that also serves private records to curators with a personal token, switched on with the `curator` profile — see [below](#curator-mcp-endpoint) |
+| `/chat/` (optional) | [`compose.amira-chat.yml`](../../compose.amira-chat.yml), [`nginx-chat-location.conf`](nginx-chat-location.conf), [`chat-proxy.conf.example`](chat-proxy.conf.example) | The AMIRA assistant, proxied to the machine that runs its language model — see [below](#assistant) |
 | Storage for precomputed visualizations | [`compose.amira.yml`](../../compose.amira.yml) | A `dre_visualizations_private` volume — see [below](#the-visualizations-volume) |
 | `/analytics/` | template's [`compose.analytics.yml`](../../compose.analytics.yml) | Matomo visitor statistics, generic to the template — see [below](#web-analytics) |
 | iframe embedding | `.env` | `FRAME_ANCESTORS` permits the frederickmadore.com domains |
@@ -579,6 +580,79 @@ On AMIRA:
   `docker stats` for the first days.
 - **The privacy notice** of the AMIRA site should mention the statistics;
   check the wording with the university's data protection officer.
+
+## Assistant
+
+A chat assistant that answers questions about AMIRA's records with a language
+model the university runs itself. The model needs a GPU, so it lives on another
+machine ([amira-chat](https://github.com/AM-Digital-Research-Environment/amira-chat),
+a private repository); this host only passes `/chat/` on to it. That adds no
+service and no memory here. **Pilot, off by default**: without the overlay in
+`COMPOSE_FILE`, `/chat/` does not exist.
+
+- **One address.** Visitors talk to this site only. nginx reaches the model
+  machine on port 8790 over TLS, accepts exactly the certificate in `ca.pem`,
+  and adds a secret without which that machine answers nothing.
+- **When the machine is off**, `/chat/` answers `502` or `504`, the theme's chat
+  button does not appear, and the rest of the site is unaffected.
+- **What leaves this host**: the question, the conversation's id, the page's
+  language, the browser's usual request headers, and the visitor's address for
+  the rate limit. Not Omeka's cookie.
+
+### Switching the assistant on
+
+1. **Set up the model machine** with amira-chat's `docs/deployment.md`. The
+   next step needs its `secrets/proxy-token` and `secrets/cert.pem`. Its port
+   8790 must accept connections from this host only.
+2. **Write the two files.** nginx's root has no right to read other people's
+   private files (its container drops that capability), so `proxy.conf` belongs
+   to root:
+
+   ```bash
+   install -d -m 700 deploy/amira/chat-secrets
+   sudo install -o root -g root -m 600 deploy/amira/chat-proxy.conf.example deploy/amira/chat-secrets/proxy.conf
+   sudoedit deploy/amira/chat-secrets/proxy.conf
+   sudo install -o root -g root -m 644 <the machine's cert.pem> deploy/amira/chat-secrets/ca.pem
+   ```
+
+   For the pilot, also set the `allow` and `deny` lines the template explains:
+   without them, anyone who knows the address can use the assistant, whatever
+   the theme shows.
+3. **Configure `.env`**, with the overlay last:
+
+   ```bash
+   COMPOSE_FILE=docker-compose.yml:compose.amira.yml:compose.amira-chat.yml
+   AMIRA_CHAT_HOST=<the machine's name, as in its certificate>
+   ```
+
+4. **Test the configuration before using it.** A mistake in `proxy.conf` or
+   `ca.pem` stops nginx from starting, and with it the site:
+
+   ```bash
+   docker compose run --rm --no-deps web nginx -t
+   ```
+
+5. **Apply and check**, from an address that is allowed:
+
+   ```bash
+   docker compose up -d web
+   curl -i https://data.africamultiple.uni-bayreuth.de/chat/api/health
+   ```
+
+6. **Show the button**: in the site's theme settings, *AMIRA assistant*, choose
+   *Signed-in users only* (DRE-theme with that setting is required).
+
+No change to the host nginx is needed: its `location /` already covers `/chat/`,
+and the assistant asks it not to buffer.
+
+After changing either file, repeat steps 4 and 5 with
+`docker compose up -d --force-recreate web`: nginx reads them only when it
+starts.
+
+### Switching the assistant off
+
+Set the theme setting to *Off*, remove `compose.amira-chat.yml` from
+`COMPOSE_FILE` and run `docker compose up -d web`.
 
 ## The visualizations volume
 

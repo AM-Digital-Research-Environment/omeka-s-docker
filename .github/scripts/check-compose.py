@@ -154,6 +154,10 @@ variant = sys.argv[1] if len(sys.argv) > 1 else "base"
 # compose.tls.yml layered on last; see check_tls() below.
 is_tls = variant == "tls" or variant.endswith("-tls")
 variant = "base" if variant == "tls" else variant.removesuffix("-tls")
+# "<amira variant>-chat" is the same stack with compose.amira-chat.yml layered on
+# last; see check_chat() below.
+is_chat = variant.startswith("amira") and variant.endswith("-chat")
+variant = variant.removesuffix("-chat") if is_chat else variant
 # "<variant>-analytics" (and plain "analytics" for the base stack) is the same
 # stack with compose.analytics.yml layered on before any -tls; see
 # check_analytics() below.
@@ -168,6 +172,7 @@ usage = (
     " optionally with -secrets appended (or just: secrets), then optionally"
     " -analytics (or just: analytics), then optionally -tls for a non-AMIRA"
     " variant (or just: tls, secrets-tls, immutable-tls, analytics-tls, ...)"
+    " or -chat for an AMIRA variant"
 )
 if variant not in {"base", "amira", "amira-curator", "immutable", "amira-immutable"}:
     raise SystemExit(usage)
@@ -935,6 +940,66 @@ else:
         "caddy volumes must come from compose.tls.yml only",
     )
 
+# --- AMIRA assistant (compose.amira-chat.yml) ---------------------------------
+CHAT_TEMPLATE = "/etc/nginx/templates/extra-locations/chat.conf.template"
+CHAT_FILES = ("/etc/nginx/amira-chat/proxy.conf", "/etc/nginx/amira-chat/ca.pem")
+# What the base stack and compose.analytics.yml substitute; the overlay replaces
+# the list, so losing a name would leave a literal ${NAME} in nginx's config.
+ENVSUBST_NAMES = (
+    "SERVER_NAME", "FRAME_ANCESTORS", "NGINX_TRUSTED_PROXY_CIDR", "NGINX_HSTS_MAX_AGE",
+    "NGINX_API_RATE_LIMIT", "NGINX_API_RATE", "NGINX_LOGIN_RATE", "NGINX_LOGIN_BURST",
+    "UPLOAD_MAX_SIZE", "MATOMO_SITE_ID",
+)
+
+
+def check_chat() -> None:
+    web = services["web"]
+    if not is_chat:
+        for target in (CHAT_TEMPLATE, *CHAT_FILES):
+            require(not mounts_at(web, target), f"{target} must come from compose.amira-chat.yml only")
+        return
+    require(len(mounts_at(web, CHAT_TEMPLATE)) == 1, "the /chat/ nginx template is missing")
+    for target in CHAT_FILES:
+        mount = mounts_at(web, target)
+        require(
+            len(mount) == 1
+            and mount[0].get("type") == "bind"
+            and mount[0].get("read_only") is True
+            # Docker would otherwise create a directory in its place, and nginx
+            # would not start: the whole site down for a missing chat file.
+            and (mount[0].get("bind") or {}).get("create_host_path") is not True,
+            f"{target} must be one read-only bind mount that never creates its host path",
+        )
+    web_env = environment(web)
+    require(
+        re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?", web_env.get("AMIRA_CHAT_HOST", "")) is not None,
+        "AMIRA_CHAT_HOST must be a bare host name (it is written into nginx's configuration)",
+    )
+    envsubst_filter = web_env.get("NGINX_ENVSUBST_FILTER", "").replace("$$", "$")
+    for name in (*ENVSUBST_NAMES, "AMIRA_CHAT_HOST"):
+        require(
+            bool(envsubst_filter) and re.search(envsubst_filter, name) is not None,
+            f"NGINX_ENVSUBST_FILTER must include {name}",
+        )
+    template = Path(str((mounts_at(web, CHAT_TEMPLATE) or [{}])[0].get("source", "")))
+    if template.is_file():
+        lines = [line.split("#", 1)[0].strip() for line in template.read_text(encoding="utf-8").splitlines()]
+        for directive in (
+            "proxy_pass https://$amira_chat:8790$request_uri;",
+            "proxy_ssl_verify on;",
+            "proxy_ssl_name $amira_chat;",
+        ):
+            require(directive in lines, f"the /chat/ location must keep `{directive}`")
+        require(
+            [" ".join(line.split()) for line in lines if line.startswith("proxy_set_header X-Real-IP")]
+            == ["proxy_set_header X-Real-IP $remote_addr;"],
+            "the /chat/ location must overwrite X-Real-IP: it is the assistant's rate-limit key",
+        )
+
+
+check_chat()
+
+
 # --- Web analytics (compose.analytics.yml) ------------------------------------
 MATOMO_BASE_IMAGE = re.compile(r"^matomo:\d+\.\d+\.\d+-fpm-alpine@sha256:[0-9a-f]{64}$")
 ANALYTICS_TEMPLATES = {
@@ -1092,5 +1157,6 @@ if errors:
 
 print(
     "Compose security contract passed"
-    f" ({variant}{'-secrets' if is_secrets else ''}{'-analytics' if is_analytics else ''}{'-tls' if is_tls else ''})."
+    f" ({variant}{'-secrets' if is_secrets else ''}{'-analytics' if is_analytics else ''}"
+    f"{'-chat' if is_chat else ''}{'-tls' if is_tls else ''})."
 )

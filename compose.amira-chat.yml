@@ -1,0 +1,43 @@
+# AMIRA assistant overlay: /chat/ on the site, proxied to another machine.
+#
+# The assistant (https://github.com/AM-Digital-Research-Environment/amira-chat,
+# private) runs a language model on a machine with a GPU. Nothing of it runs on
+# this host: this overlay adds one nginx location and no service. Off unless
+# this file is listed in COMPOSE_FILE.
+#
+# Activate it in .env (walk-through: deploy/amira/README.md#assistant):
+#
+#   COMPOSE_FILE=docker-compose.yml:compose.amira.yml:compose.amira-chat.yml
+#   AMIRA_CHAT_HOST=<name of the model machine, as in its certificate>
+#
+# ORDER: list it last. It replaces one list the base stack owns, web's
+# NGINX_ENVSUBST_FILTER (to add its own variable).
+#
+# FAILURE: the machine is looked up when a request arrives, so while it is off
+# /chat/ answers 502 or 504 and the rest of the site is unaffected. The two
+# files below are different: nginx reads them when it starts. If one is missing,
+# Compose refuses to create the new container and leaves the running one alone.
+services:
+  web:
+    volumes:
+      - ./deploy/amira/nginx-chat-location.conf:/etc/nginx/templates/extra-locations/chat.conf.template:ro
+      # The proxy token, and optionally who may use the pilot.
+      - type: bind
+        source: ${AMIRA_CHAT_SECRETS_DIR:-./deploy/amira/chat-secrets}/proxy.conf
+        target: /etc/nginx/amira-chat/proxy.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      # The certificate the model machine presents (or the CA that issued it).
+      - type: bind
+        source: ${AMIRA_CHAT_SECRETS_DIR:-./deploy/amira/chat-secrets}/ca.pem
+        target: /etc/nginx/amira-chat/ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      AMIRA_CHAT_HOST: ${AMIRA_CHAT_HOST:?set AMIRA_CHAT_HOST in .env to the name of the model machine}
+      # The base list, compose.analytics.yml's MATOMO_SITE_ID (unused without
+      # that overlay) and this overlay's variable. Keep the names in step with
+      # those two files; CI checks that none is lost.
+      NGINX_ENVSUBST_FILTER: ^(SERVER_NAME|FRAME_ANCESTORS|NGINX_TRUSTED_PROXY_CIDR|NGINX_HSTS_MAX_AGE|NGINX_API_RATE_LIMIT|NGINX_API_RATE|NGINX_LOGIN_RATE|NGINX_LOGIN_BURST|UPLOAD_MAX_SIZE|MATOMO_SITE_ID|AMIRA_CHAT_HOST)$$

@@ -1,0 +1,13 @@
+# Template for deploy/amira/chat-secrets/proxy.conf (compose.amira-chat.yml).
+# nginx reads it inside the /chat/ location. Keep this template comments only.
+#
+# The shared secret, the same as the model machine's proxy-token file:
+#
+#   proxy_set_header X-Amira-Chat-Proxy "<token>";
+#
+# During the pilot, who may reach the assistant at all. The theme's "signed-in
+# users only" setting hides the button; it does not close the address. Name the
+# university's networks here, VPN included, and refuse everyone else:
+#
+#   allow 192.0.2.0/24;
+#   deny all;
