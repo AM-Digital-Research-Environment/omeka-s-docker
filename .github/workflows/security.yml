@@ -115,7 +115,19 @@ jobs:
           # dependencies. Built services default to <project>-<service>.
           ref="$(jq -er --arg s "$SERVICE" '.services[$s].image // "\(.name)-\($s)"' compose.json)"
           if jq -e --arg s "$SERVICE" '.services[$s].build' compose.json >/dev/null; then
-            docker compose "${args[@]}" build --pull "$SERVICE"
+            # The amira-mcp build reads every public item from the live site and
+            # stops if one is edited, or the site restarts, meanwhile. Only that
+            # step is worth another try; the layers before it are cached.
+            for attempt in 1 2 3; do
+              if docker compose "${args[@]}" build --pull "$SERVICE" 2>&1 | tee build.log; then
+                break
+              fi
+              if (( attempt == 3 )) || ! grep -q 'server/fetchCli.js" did not complete' build.log; then
+                exit 1
+              fi
+              echo "::notice::The crawl of the live site was interrupted; trying again in $((attempt * 2)) minutes."
+              sleep $((attempt * 120))
+            done
           else
             docker pull "$ref"
           fi
