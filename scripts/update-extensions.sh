@@ -48,16 +48,9 @@ fi
 # In the default layout, persistent volumes shadow modules/themes in the image,
 # so the site runs whatever the volumes hold. Detect that layout up front.
 compose_config="$(docker compose config --format json)"
+setting() { python3 scripts/compose-settings.py "$@" <<< "$compose_config"; }
 volume_layout=false
-python3 -c '
-import json, sys
-config = json.load(sys.stdin)
-mounts = config["services"]["php"].get("volumes", [])
-sys.exit(0 if any(
-    isinstance(m, dict) and m.get("target") == "/var/www/html/modules"
-    for m in mounts
-) else 1)
-' <<< "$compose_config" && volume_layout=true
+[[ "$(setting extension-layout)" != volume ]] || volume_layout=true
 
 # Module install/update/upgrade code runs inside omeka-s-cli and may encrypt
 # or decrypt settings with OMEKA_SECRET_KEY (the Common module) or reach
@@ -65,11 +58,7 @@ sys.exit(0 if any(
 # the *_FILE paths, not the values the entrypoint exported to php-fpm, so load
 # them for those commands exactly as the .env-based setup would provide them.
 php_cli=(docker compose exec -T php)
-if python3 -c '
-import json, sys
-env = json.load(sys.stdin)["services"]["php"].get("environment") or {}
-sys.exit(0 if "OMEKA_SECRET_KEY_FILE" in env or "TYPESENSE_API_KEY_FILE" in env else 1)
-' <<< "$compose_config"; then
+if grep -qxE 'OMEKA_SECRET_KEY_FILE|TYPESENSE_API_KEY_FILE' <<< "$(setting php-env-names)"; then
     # shellcheck disable=SC2016 # expanded by the container's shell, not here
     php_cli+=(sh -c '
         if [ -n "${OMEKA_SECRET_KEY_FILE:-}" ]; then OMEKA_SECRET_KEY="$(cat "$OMEKA_SECRET_KEY_FILE")"; export OMEKA_SECRET_KEY; fi
@@ -99,43 +88,44 @@ else
 
 # Use only manifests selected by the active Compose stack. Reading deploy/*
 # here would install AMIRA extensions on an unrelated, generic deployment.
-mapfile -t deployment_manifests < <(python3 -c '
-import json, sys
-args = json.load(sys.stdin)["services"]["php"]["build"].get("args", {})
-print(args.get("EXTRA_MODULES_FILE") or "_docker/empty-modules.txt")
-print(args.get("EXTRA_THEMES_FILE") or "_docker/empty-themes.txt")
-' <<< "$compose_config")
+mapfile -t module_manifests < <(setting manifests modules)
 
-module_manifests=(_docker/default-modules.txt _docker/extra-modules.txt
-    "${deployment_manifests[0]}")
+# The module folder a URI unpacks to, lowercased:
+#   gh:owner/Omeka-S-module-Log, .../v1.7.1/DRESeo.zip, .../Common-3.4.98.zip
+module_name() {
+    local name="${1%/}"
+    name="${name##*/}"
+    name="${name%%#*}"
+    name="${name%.zip}"
+    name="${name%.git}"
+    name="${name#Omeka-S-module-}"
+    name="$(sed -E 's/-v?[0-9]+(\.[0-9]+)+.*$//' <<< "$name")"
+    printf '%s\n' "${name,,}"
+}
+
+is_pin() { [[ "$1" == gh:* || "$1" == http://* || "$1" == https://* || "$1" == git://* ]]; }
+
+# "<manifest><TAB><uri> [target]" for every entry that names its own source.
+manifest_entries() {
+    local manifest entry
+    for manifest in "$@"; do
+        [[ -f "$manifest" ]] || continue
+        while IFS= read -r entry; do
+            is_pin "$entry" || continue
+            printf '%s\t%s\n' "$manifest" "$entry"
+        done < <(sh scripts/manifest-lines.sh "$manifest")
+    done
+}
 
 # Module folders the manifests pin to a URL, lowercased. These are refreshed
 # from their pinned release below, so the registry must not touch them: its
 # "latest" can lag the pin (`module:update --all` flags any difference, even a
 # downgrade) and its ID can differ in case, which unpacks a second, stale copy
 # beside the live module (DRESEO next to DRESeo).
-pinned_modules() {
-    local manifest line uri name
-    for manifest in "${module_manifests[@]}"; do
-        [[ -f "$manifest" ]] || continue
-        while IFS= read -r line || [[ -n "$line" ]]; do
-            line="${line#"${line%%[![:space:]]*}"}"
-            [[ -n "$line" && "$line" != \#* ]] || continue
-            uri="${line%%[[:space:]]*}"
-            case "$uri" in
-                gh:*|http://*|https://*|git://*) ;;
-                *) continue ;;
-            esac
-            name="${uri%/}"
-            name="${name##*/}"
-            name="${name%.zip}"
-            name="${name%.git}"
-            name="${name#Omeka-S-module-}"
-            printf '%s\n' "${name,,}"
-        done < "$manifest"
-    done
-}
-pinned="$(pinned_modules | sort -u)"
+module_entries="$(manifest_entries "${module_manifests[@]}")"
+pinned="$(while IFS=$'\t' read -r _ uri; do
+    [[ -z "$uri" ]] || module_name "$uri"
+done <<< "$module_entries" | sort -u)"
 
 echo "Updating registry-backed live modules..."
 registry_list="$(docker compose exec -T php omeka-s-cli module:list --base-path /var/www/html)"
@@ -152,32 +142,26 @@ done < <(printf '%s\n' "$registry_list" | awk -F '|' '$8 ~ /yes/ {
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2
     }')
 
-read_module_manifest() {
-    local manifest="$1" line uri
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line#"${line%%[![:space:]]*}"}"
-        [[ -n "$line" && "$line" != \#* ]] || continue
-        uri="${line%%[[:space:]]*}"
-        case "$uri" in
-            gh:*|http://*|https://*|git://*)
-                echo "Refreshing live module: $uri"
-                "${php_cli[@]}" omeka-s-cli module:download \
-                    --force --upgrade --base-path /var/www/html "$uri" </dev/null
-                ;;
-        esac
-    done < "$manifest"
-}
-
-for manifest in "${module_manifests[@]}"; do
-    [[ -f "$manifest" ]] && read_module_manifest "$manifest"
-done
+# The default and IIIF modules seed a new site; after that its admin decides. One whose
+# folder was deleted must not come back with an update.
+live_modules="$(docker compose exec -T php sh -c \
+    'find /var/www/html/modules -mindepth 1 -maxdepth 1 -type d -printf "%f\n"' </dev/null)"
+while IFS=$'\t' read -r manifest uri; do
+    [[ -n "$uri" ]] || continue
+    uri="${uri%%[[:space:]]*}"
+    if [[ "$manifest" == _docker/default-modules.txt || "$manifest" == _docker/iiif-modules.txt ]] \
+        && ! grep -Fxq "$(module_name "$uri")" <<< "${live_modules,,}"; then
+        echo "Skipping $uri: removed from this site"
+        continue
+    fi
+    echo "Refreshing live module: $uri"
+    "${php_cli[@]}" omeka-s-cli module:download \
+        --force --upgrade --base-path /var/www/html "$uri" </dev/null
+done <<< "$module_entries"
 
 read_theme_manifest() {
-    local manifest="$1" line uri target before after created old
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        line="${line#"${line%%[![:space:]]*}"}"
-        [[ -n "$line" && "$line" != \#* ]] || continue
-        read -r uri target _ <<< "$line"
+    local manifest="$1" uri target before after created old
+    while read -r uri target _; do
         before="$(docker compose exec -T php sh -c \
             'find /var/www/html/themes -mindepth 1 -maxdepth 1 -type d -printf "%f\n" | sort' </dev/null)"
         echo "Refreshing live theme: $uri${target:+ -> $target}"
@@ -208,12 +192,15 @@ read_theme_manifest() {
             mv "/var/www/html/themes/$source" "/var/www/html/themes/$target"
             rm -rf -- "$old"
         ' sh "$created" "$target" "$old" </dev/null
-    done < "$manifest"
+    done < <(sh scripts/manifest-lines.sh "$manifest")
 }
 
-for manifest in _docker/extra-themes.txt "${deployment_manifests[1]}"; do
-    [[ -f "$manifest" ]] && read_theme_manifest "$manifest"
-done
+# Not the bundled default themes: sites edit those in place, and nothing here
+# has ever replaced them.
+while IFS= read -r manifest; do
+    [[ "$manifest" != _docker/default-themes.txt && -f "$manifest" ]] || continue
+    read_theme_manifest "$manifest"
+done < <(setting manifests themes)
 fi
 
 # A module can already contain newer code before this command starts (for

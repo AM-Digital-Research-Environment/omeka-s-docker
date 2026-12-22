@@ -6,7 +6,7 @@ The `db` service in `docker-compose.yml` passes InnoDB and server parameters via
 
 | Parameter | Value | Purpose |
 |-----------|-------|---------|
-| `innodb-buffer-pool-size` | 512M | Main memory area for caching table data and indexes. Sized to hold the working set of a typical Omeka S database (metadata, resource values, search indexes). Increase if the database grows beyond a few hundred thousand items. |
+| `innodb-buffer-pool-size` | 512M (`DB_BUFFER_POOL`) | Main memory area for caching table data and indexes. Sized to hold the working set of a typical Omeka S database (metadata, resource values, search indexes). Increase if the database grows beyond a few hundred thousand items. |
 | `innodb-log-buffer-size` | 32M | In-memory buffer for redo log writes. Larger buffer reduces disk I/O during bulk imports (CSVImport, sideload). |
 | `innodb-redo-log-capacity` | 256M | Total size of the redo log on disk (MySQL 8.0.30+ unified parameter). Larger logs allow more write batching before checkpoint flushes, improving import throughput. |
 | `innodb-write-io-threads` | 4 | Background threads for writing dirty pages to disk. Four threads is a reasonable default for SSD-backed storage. |
@@ -29,6 +29,7 @@ The `db` service in `docker-compose.yml` passes InnoDB and server parameters via
 | `join-buffer-size` | 2M | Per-session buffer for joins that cannot use indexes. Helps with module queries that join across resource values. |
 | `thread-cache-size` | 8 | Number of threads to keep cached for reuse. Avoids thread creation overhead for the relatively steady connection pattern from PHP-FPM. |
 | `skip-log-bin` | — | Turns binary logging off. Binary logs serve replication and point-in-time recovery; a single server backed up with `mysqldump` uses neither, and MySQL's default (on, kept 30 days) had grown to 4.9 GB on the reference deployment. See *Binary logs* below to turn them back on. |
+| `mysqlx` | OFF | The X Protocol listener (port 33060). Omeka does not use it. |
 
 ## Binary logs
 
@@ -106,7 +107,7 @@ duration of the upgrade (in an override, restate both db mounts under
 
 ## When to Adjust
 
-- **Large collections (100k+ items):** Increase `innodb-buffer-pool-size` to 1G or more; only then add `innodb-buffer-pool-instances` (roughly one per GiB of pool).
+- **Large collections (100k+ items):** Set `DB_BUFFER_POOL=1G` or more in `.env`, and `DB_MEMORY_LIMIT` to about twice that; only then add `innodb-buffer-pool-instances` (roughly one per GiB of pool).
 - **Heavy concurrent usage:** Increase `max-connections` and corresponding PHP-FPM `pm.max_children`.
 - **Many modules:** If `SHOW GLOBAL STATUS LIKE 'Open_tables'` sits at `table-open-cache` and `Opened_tables` keeps climbing, raise `table-open-cache`.
 - **Bulk imports:** Keep durability enabled; measure transaction batching and I/O before relaxing crash guarantees.

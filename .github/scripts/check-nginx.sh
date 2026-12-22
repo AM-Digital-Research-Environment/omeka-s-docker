@@ -24,6 +24,8 @@
 #   every variant  the /login rate limit: always on, past a burst of 3 it
 #                  answers 429 for /login, /login/ and /login/x.css alike,
 #                  but not for /admin/login or other paths;
+#   every variant  the same limit on /forgot-password; a 95 MB upload gets
+#                  through nginx's spool and one past UPLOAD_MAX_SIZE is 413;
 #   amira          with no curator service, /curator/mcp answers 502 and nginx
 #                  still starts; with a stand-in upstream it proxies to /mcp
 #                  with Authorization passed through, X-Forwarded-For
@@ -77,7 +79,7 @@ workdir="$(mktemp -d)"
 failures=0
 
 cleanup() {
-    docker rm -f "$web" "$web_hsts" "$web_api" "$stub" >/dev/null 2>&1 || true
+    docker rm -fv "$web" "$web_hsts" "$web_api" "$stub" >/dev/null 2>&1 || true
     docker network rm "$network" >/dev/null 2>&1 || true
     rm -rf -- "$workdir"
 }
@@ -91,7 +93,7 @@ fail() {
 # docker run arguments reproducing the web service as Compose renders it: its
 # bind mounts (the templates), environment (the envsubst values and filter),
 # tmpfs mounts and capabilities. Named volumes (media, modules, the SPARQL
-# socket) are left out; nginx -t does not open them.
+# socket) are left out, except nginx's spool; nginx -t does not open them.
 # Rendered to a file first: a failure inside the process substitution below
 # would not stop the script, which would then test nginx's default config.
 docker compose -p nginx-check "${compose_files[@]}" config --format json > "$workdir/compose.json"
@@ -108,6 +110,9 @@ for mount in web.get("tmpfs", []):
 for mount in web.get("volumes", []):
     if mount.get("type") == "bind":
         args += ["-v", mount["source"] + ":" + mount["target"] + (":ro" if mount.get("read_only") else "")]
+    elif mount.get("target") == "/var/cache/nginx":
+        # nginx cannot start without its spool directory: an anonymous volume.
+        args += ["--mount", "type=volume,dst=/var/cache/nginx,volume-nocopy=true"]
 env = web.get("environment", {})
 env = dict(env.items() if isinstance(env, dict) else (str(e).partition("=")[::2] for e in env))
 # nginx-http-settings.conf needs these rendered, or nginx reads the literal
@@ -375,7 +380,7 @@ h="$(headers "$web_hsts" http://127.0.0.1/config/)"
 expect_no_header "plain HTTP -> absent" "$h" '^strict-transport-security:'
 h="$(headers "$web_hsts" -H 'X-Forwarded-Proto: http' http://127.0.0.1/application/asset/css/style.css)"
 expect_no_header "proxy said http -> absent (snippet)" "$h" '^strict-transport-security:'
-docker rm -f "$web_hsts" >/dev/null
+docker rm -fv "$web_hsts" >/dev/null
 
 # wait_ready <container>: until nginx answers (the deny rule's 404).
 wait_ready() {
@@ -453,7 +458,7 @@ elif grep -F '"check-api-burst"' <<< "$api_log" | grep -qE '" 429 [0-9]+ '; then
 else
     fail "no redacted 429 line for the burst in the access log"
 fi
-docker rm -f "$web_api" >/dev/null
+docker rm -fv "$web_api" >/dev/null
 
 echo "==> /login rate limit"
 # Always on: 5r/m with burst=3 nodelay, so 1 + 3 requests reach index.php and
@@ -478,6 +483,32 @@ for probe in "/admin/login|502" "/loginx|502" "/s/probe/page/login|502"; do
     code="$(request_in "$web" "http://127.0.0.1$path")"
     [[ "$code" == "$expected" ]] && echo "    ok  $path not limited ($code)" \
         || fail "$path -> $code, expected $expected (not rate-limited)"
+done
+
+# /forgot-password has the same limit and a budget of its own: the one for
+# /login is spent by now.
+codes="$(burst_codes "$web" 8 http://127.0.0.1/forgot-password)"
+if [[ "$(grep -c '^502$' <<< "$codes" || true)" == "4" && "$(grep -c '^429$' <<< "$codes" || true)" == "4" ]]; then
+    echo "    ok  /forgot-password: own budget of 4, then 429"
+else
+    fail "expected 4 x 502 then 4 x 429 for /forgot-password, got: $(sort <<< "$codes" | uniq -c | tr '\n' ' ')"
+fi
+
+echo "==> Upload size"
+# nginx spools the whole body before it contacts php (absent, so 502). A 500
+# means the spool is too small for what client_max_body_size accepts.
+for probe in "95|502" "101|413"; do
+    IFS='|' read -r megabytes expected <<< "$probe"
+    # Content-Length spelled out, as a browser sends it: curl would use chunked
+    # encoding for standard input. size_upload proves the body really went.
+    read -r code sent <<< "$(docker exec "$web" sh -c "dd if=/dev/zero bs=1M count=$megabytes 2>/dev/null \
+        | curl -s -o /dev/null -w '%{http_code} %{size_upload}' -H 'Expect:' -H 'Transfer-Encoding:' \
+            -H 'Content-Length: $((megabytes * 1048576))' -T - -X POST http://127.0.0.1/admin/item/add" || true)"
+    if [[ "$code" == "$expected" && ( "$expected" == 413 || "$sent" == "$((megabytes * 1048576))" ) ]]; then
+        echo "    ok  ${megabytes} MB -> $expected"
+    else
+        fail "${megabytes} MB upload -> ${code:-no answer} after ${sent:-0} bytes, expected $expected"
+    fi
 done
 
 if [[ "$variant" == "amira" ]]; then

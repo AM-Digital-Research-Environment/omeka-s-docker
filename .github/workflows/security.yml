@@ -34,8 +34,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A new push to a PR replaces the run before it. Commits on main and tags get
+  # a group each: releases are cut from them, and a run cancelled by the next
+  # push would leave the released commit untested.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   images:
@@ -277,7 +280,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          EXPECTED_IMAGES: "8"
+          # Entries in the images matrix; test-operations.py keeps them equal.
+          EXPECTED_IMAGES: "9"
           # Assigned, and so notified. Override with the ISSUE_ASSIGNEE
           # repository variable.
           ISSUE_ASSIGNEE: ${{ vars.ISSUE_ASSIGNEE || (github.repository == 'AM-Digital-Research-Environment/omeka-s-docker' && 'fmadore' || '') }}

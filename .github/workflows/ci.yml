@@ -5,13 +5,18 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # publish-images.yml runs this suite on a release tag before publishing.
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A new push to a PR replaces the run before it. Commits on main and tags get
+  # a group each: releases are cut from them, and a run cancelled by the next
+  # push would leave the released commit untested.
+  group: ${{ github.workflow }}-ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   validate:
@@ -32,12 +37,12 @@ jobs:
 
       - name: Shell script syntax
         run: |
-          for script in docker-entrypoint.sh _docker/typesense/entrypoint.sh scripts/*.sh deploy/amira/*.sh deploy/amira/sparql/*.sh .github/scripts/*.sh; do
+          for script in docker-entrypoint.sh _docker/typesense/entrypoint.sh _docker/mysql/require-password.sh scripts/*.sh deploy/amira/*.sh deploy/amira/sparql/*.sh .github/scripts/*.sh; do
             bash -n "$script"
           done
 
       - name: ShellCheck
-        run: shellcheck --severity=warning docker-entrypoint.sh _docker/typesense/entrypoint.sh scripts/*.sh deploy/amira/*.sh deploy/amira/sparql/*.sh .github/scripts/*.sh
+        run: shellcheck --severity=warning docker-entrypoint.sh _docker/typesense/entrypoint.sh _docker/mysql/require-password.sh scripts/*.sh deploy/amira/*.sh deploy/amira/sparql/*.sh .github/scripts/*.sh
 
       - name: Operation failure paths (no containers)
         run: python3 .github/scripts/test-operations.py
@@ -46,6 +51,8 @@ jobs:
         run: |
           php -l _docker/vocabularies/import-vocabularies.php
           php -l _docker/local.config.php
+          php -l _docker/stack.config.php
+          php .github/scripts/test-stack-config.php
           php -l .github/fixtures/ImmutableProbe/Module.php
           php -l .github/fixtures/ImmutableProbe/config/module.config.php
           for file in _docker/vocabularies/*.json deploy/amira/vocabularies/*.json; do
@@ -82,6 +89,22 @@ jobs:
             exit 1
           fi
           echo "Unsupported ordering correctly rejected."
+
+      # compose.images.yml may change where php, web and db come from and
+      # nothing else.
+      - name: Validate the prebuilt-images overlay
+        run: |
+          set -euo pipefail
+          strip='del(.services[].build, .services[].image)'
+          docker compose --profile search config --format json | jq -S "$strip" > base.json
+          OMEKA_IMAGE_TAG=v0 docker compose --profile search -f docker-compose.yml -f compose.images.yml config --format json > images.json
+          diff base.json <(jq -S "$strip" images.json)
+          jq -e '[.services.php, .services.web, .services.db]
+            | all(.build == null and (.image | test("^ghcr.io/.+:v0$")))' images.json
+          if docker compose -f docker-compose.yml -f compose.images.yml config -q 2>/dev/null; then
+            echo "ERROR: compose.images.yml rendered without OMEKA_IMAGE_TAG." >&2
+            exit 1
+          fi
 
       # compose.secrets.yml: the same contracts with the four credentials read
       # from files. The plain variables are removed from the environment, as
@@ -179,13 +202,30 @@ jobs:
 
       # The base stack must still demand MYSQL_PASSWORD when neither it nor
       # SECRETS_DIR is set: plain `cp .env.example .env` users rely on it.
-      - name: Base stack still requires MYSQL_PASSWORD
+      # The oldest Compose the README promises (`!override` needs it). Newer
+      # releases accept syntax that older ones reject, so the runner's own
+      # version proves nothing here.
+      - name: Render every overlay with the oldest supported Compose
+        env:
+          VERSION: v2.24.4
+          SHA256: b506272a7f34ea056e36ba23e83593c491fd8419b0ed30ecacc42fe2eee8c964
+          OMEKA_IMAGE_TAG: v0
+          TYPESENSE_API_KEY: ci
+          MATOMO_DB_PASSWORD: ci
         run: |
-          if env -u MYSQL_PASSWORD docker compose config -q 2>/dev/null; then
-            echo "ERROR: docker compose config succeeded without MYSQL_PASSWORD." >&2
-            exit 1
-          fi
-          echo "Missing MYSQL_PASSWORD correctly rejected."
+          set -euo pipefail
+          old="$RUNNER_TEMP/docker-compose-old"
+          curl -fsSL --retry 3 -o "$old" "https://github.com/docker/compose/releases/download/${VERSION}/docker-compose-linux-x86_64"
+          echo "$SHA256  $old" | sha256sum -c -
+          chmod +x "$old"
+          "$old" config -q
+          for overlay in images immutable tls analytics amira; do
+            echo "compose.${overlay}.yml"
+            "$old" -f docker-compose.yml -f "compose.${overlay}.yml" config -q
+          done
+          echo "compose.secrets.yml"
+          env -u MYSQL_PASSWORD -u TYPESENSE_API_KEY SECRETS_DIR=./secrets \
+            "$old" --profile search -f docker-compose.yml -f compose.secrets.yml config -q
 
       # Renders the nginx templates as Compose mounts them and runs nginx -t in
       # a throwaway container from the web target's nginx image, with every
@@ -208,13 +248,20 @@ jobs:
         run: bash .github/scripts/check-committed-secrets.sh
 
   smoke:
-    runs-on: ubuntu-latest
+    name: smoke (${{ matrix.variant }}, ${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     needs: validate
     strategy:
       fail-fast: false
       matrix:
         variant: [base, amira, immutable, secrets, tls, analytics]
+        runner: [ubuntu-latest]
+        include:
+          # The base stack on ARM: Apple-silicon laptops, Ampere and Graviton
+          # servers, and the arm64 images publish-images.yml builds.
+          - variant: base
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

@@ -1,0 +1,96 @@
+name: Publish images
+
+# Builds the generic php, web and db images for amd64 and arm64 when a release
+# tag is pushed, and publishes them to GHCR for compose.images.yml. The full CI
+# suite runs on the tagged commit first: nothing is published unless it passes.
+#
+# Uses the docker CLI already on the runners rather than third-party actions.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io/am-digital-research-environment/omeka-s-docker
+
+jobs:
+  ci:
+    # Not in forks: they cannot push to this registry path.
+    if: github.repository == 'AM-Digital-Research-Environment/omeka-s-docker'
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build ${{ matrix.image }} (${{ matrix.arch }})
+    needs: ci
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        image: [php, web, db]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - image: php
+            context: .
+            target: runtime
+          - image: web
+            context: .
+            target: web
+          - image: db
+            context: _docker/mysql
+            target: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Build and push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          IMAGE: ${{ matrix.image }}
+          ARCH: ${{ matrix.arch }}
+          CONTEXT: ${{ matrix.context }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          docker login ghcr.io -u "$ACTOR" --password-stdin <<< "$GH_TOKEN"
+          ref="${REGISTRY}/${IMAGE}:${GITHUB_REF_NAME}-${ARCH}"
+          docker build --pull ${TARGET:+--target "$TARGET"} \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.version=${GITHUB_REF_NAME}" \
+            -t "$ref" "$CONTEXT"
+          docker push "$ref"
+
+  manifest:
+    name: Publish ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    strategy:
+      matrix:
+        image: [php, web, db]
+    steps:
+      - name: Join the two architectures under the release tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          docker login ghcr.io -u "$ACTOR" --password-stdin <<< "$GH_TOKEN"
+          ref="${REGISTRY}/${IMAGE}:${GITHUB_REF_NAME}"
+          docker buildx imagetools create -t "$ref" "${ref}-amd64" "${ref}-arm64"
+          docker buildx imagetools inspect "$ref"

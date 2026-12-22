@@ -26,8 +26,8 @@ general enough for anyone else to run their own instance from it.
 
 ## Quick start
 
-You need a Linux server (or any machine) with Docker and Docker Compose v2, and
-roughly 4 GB of RAM for a comfortable small-to-medium site.
+You need a Linux server (or any machine) with Docker and Docker Compose 2.24.4 or
+newer (`docker compose version`), and roughly 4 GB of RAM for a comfortable small-to-medium site.
 
 ### Option A: One command, on a fresh Linux server
 
@@ -68,6 +68,13 @@ in. Otherwise the first start creates `admin@example.com` with a random
 password and prints it once in the log: run `docker compose logs php`, look for
 "Generated admin password", sign in, and change the e-mail and password.
 
+To skip the build, on amd64 or arm64, use the images published with each
+release: see [compose.images.yml](compose.images.yml).
+
+So that new users get their activation e-mail and password resets work, give the
+site a mail server: `OMEKA_SMTP_HOST` in
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md#outgoing-e-mail).
+
 For a public site, put HTTPS in front of it next: see
 [Going public](#going-public). Moving an existing Omeka S site into this
 stack? See [docs/MIGRATING.md](docs/MIGRATING.md).
@@ -103,7 +110,8 @@ code folder were ever writable, you can
 | `omeka_media` | Uploaded files and their thumbnails | Yes |
 | `omeka_modules`, `omeka_themes` | Modules and themes | Yes |
 | `omeka_logs` | Omeka's log files | Yes |
-| `php_sessions` | Who is logged in, so a restart doesn't log everyone out | No |
+| `php_sessions` | PHP's own session files. Omeka's logins are in the database | No |
+| `omeka_tmp`, `nginx_cache` | Uploads in progress and other scratch files | No |
 | `typesense_data` | The optional search index | No — rebuilt from Omeka |
 | `caddy_data` | HTTPS certificates, only with the [bundled HTTPS](#going-public) | Yes |
 | `matomo_db_data`, `matomo_data` | Visitor statistics and their settings, only with [web analytics](docs/ANALYTICS.md) | Yes |
@@ -230,6 +238,9 @@ bash scripts/backup.sh                 # back up everything to backups/<date>/
 bash scripts/backup.sh --keep 7        # ...and keep only the 7 newest
 bash scripts/restore.sh backups/20260330-120000   # restore, here or on a new server
 ```
+
+On a public site, also schedule `bash scripts/maintenance.sh` daily: it clears
+the sessions crawlers leave in the database and rotates Omeka's log.
 
 The site stays up during a backup. Every backup is a **full** copy, so give
 `--keep` a number in your scheduled backup rather than deleting old directories

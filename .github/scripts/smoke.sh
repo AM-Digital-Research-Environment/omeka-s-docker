@@ -113,11 +113,19 @@ NGINX_PORT=${port}
 EOF
         ;;
     immutable)
+        # The settings that only this variant exercises: the password holds what
+        # database.ini has to escape (${...} is expanded and \" ends a string).
         cat > .env <<EOF
+UPLOAD_MAX_SIZE=150M
+OMEKA_SESSION_LIFETIME=86400
+OMEKA_SMTP_HOST=smtp.invalid
+OMEKA_SMTP_USERNAME=ci
+OMEKA_SMTP_PASSWORD=ci-smtp-password
+OMEKA_SKIP_VOCABULARIES=frapo,geo
 COMPOSE_PROJECT_NAME=omeka-smoke-immutable-${GITHUB_RUN_ID:-$$}
 MYSQL_DATABASE=omeka_ci
 MYSQL_USER=omeka_ci
-MYSQL_PASSWORD="ci-mysql-password-with-special-#=chars"
+MYSQL_PASSWORD='ci-\${HOME}-"-#=chars'
 NGINX_PORT=${port}
 COMPOSE_FILE=docker-compose.yml:compose.immutable.yml
 EOF
@@ -326,6 +334,37 @@ docker compose exec -T php php -r '
     }
     echo "    Omeka S {$match[1]} with required PHP extensions and protected DB config: OK\n";
 '
+
+log "Checking the scratch volumes and .env settings..."
+# A large upload has to fit on disk in both containers, not in a tmpfs.
+for pair in web:/var/cache/nginx php:/var/tmp/omeka; do
+    fstype=$(docker compose exec -T "${pair%%:*}" stat -f -c %T "${pair#*:}" | tr -d '\r')
+    [[ "$fstype" != tmpfs ]] || { echo "${pair} is a tmpfs" >&2; exit 1; }
+done
+docker compose exec -T php sh -c 'touch /var/tmp/omeka/.ci && rm /var/tmp/omeka/.ci'
+docker compose exec -T db sh -c '! grep -q ":817D " /proc/net/tcp /proc/net/tcp6' # 33060, X Protocol
+# What a php-fpm worker sees, limits from the pool configuration included.
+worker=$(docker compose exec -T php sh -eu -c '
+    probe=/tmp/smoke-ini-probe.php
+    trap "rm -f $probe" EXIT
+    echo "<?php echo \"upload=\", ini_get(\"upload_max_filesize\"), \" post=\", ini_get(\"post_max_size\"), \" vars=\", ini_get(\"max_input_vars\"), \" tmp=\", sys_get_temp_dir();" > "$probe"
+    env -i REQUEST_METHOD=GET SCRIPT_NAME=/p.php SCRIPT_FILENAME="$probe" cgi-fcgi -bind -connect 127.0.0.1:9000' | tr -d '\r' | tail -n 1)
+limit=100M
+[[ "$variant" != immutable ]] || limit=150M
+echo "    worker: $worker"
+[[ "$worker" == "upload=$limit post=$limit vars=10000 tmp=/var/tmp/omeka" ]]
+if [[ "$variant" == immutable ]]; then
+    docker compose exec -T php php -r '
+        require "/var/www/html/bootstrap.php";
+        $app = Omeka\Mvc\Application::init(require OMEKA_PATH . "/application/config/application.config.php");
+        $config = $app->getServiceManager()->get("Config");
+        $transport = $config["mail"]["transport"];
+        $app->getServiceManager()->get("Omeka\Mailer");
+        exit($config["session"]["config"]["gc_maxlifetime"] === 86400 && $transport["type"] === "smtp"
+            && $transport["options"]["host"] === "smtp.invalid" ? 0 : 1);
+    '
+    echo "    session lifetime and SMTP reach Omeka: OK"
+fi
 
 probe() { curl -s -o /dev/null -w '%{http_code}' "$1"; }
 
@@ -541,6 +580,9 @@ else
 fi
 
 log "Checking vocabulary import..."
+if [[ "$variant" == immutable ]]; then
+    docker compose logs php | grep -F 'frapo is listed in OMEKA_SKIP_VOCABULARIES'
+fi
 docker compose logs php | grep -E '\[(OK|SKIP)\].*(FaBiO|fabio)'
 if [[ "$variant" == "amira" ]]; then
     docker compose logs php | grep -E '\[(OK|SKIP)\].*DRE\b'
@@ -591,7 +633,20 @@ if [[ "$variant" == "base" ]]; then
 
     log "Testing backup and destructive restore of live-managed extensions..."
     backup_dir=$(mktemp -d -t omeka-smoke-backup.XXXXXX)
+    # A session row from the page views above, and one of a signed-in user.
+    db_sql() { docker compose exec -T db sh -c 'mysql -N -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" 2>/dev/null' <<< "$1"; }
+    db_sql "INSERT INTO session (id, modified, data) VALUES ('ci-anonymous', 1000, 'x'), ('ci-signed-in', 1000, 'Laminas_Auth|x')"
+    bash scripts/maintenance.sh --dry-run | grep -Fx 'Sessions that would be deleted: 1'
+    bash scripts/maintenance.sh | grep -F 'Deleted 1 anonymous session(s)'
+    [[ "$(db_sql "SELECT id FROM session WHERE id LIKE 'ci-%'")" == ci-signed-in ]]
+    echo "    maintenance removes old anonymous sessions only: OK"
+
     bash scripts/backup.sh "$backup_dir"
+    grep -q 'CREATE TABLE `session`' "$backup_dir/omeka_db.sql"
+    if grep -q 'INSERT INTO `session`' "$backup_dir/omeka_db.sql"; then
+        echo "The backup carries session rows" >&2
+        exit 1
+    fi
     [[ -f "$backup_dir/omeka_modules.tar.gz" ]]
     [[ -f "$backup_dir/omeka_themes.tar.gz" ]]
     (cd "$backup_dir" && sha256sum --check SHA256SUMS)

@@ -46,6 +46,7 @@ services:
       - ./uploads.ini:/usr/local/etc/php/conf.d/uploads.ini:ro
       - ./sideload:/var/www/html/sideload:rw
       - php_sessions:/var/lib/php-sessions:rw
+      - omeka_tmp:/var/tmp/omeka:rw
 
   web:
     volumes: !override
@@ -53,3 +54,8 @@ services:
       - ./nginx-http-settings.conf:/etc/nginx/templates/00-http-settings.conf.template:ro
       - ./nginx-security-headers.conf:/etc/nginx/templates/snippets/security-headers.conf.template:ro
       - omeka_media:/var/www/html/files:ro
+      - type: volume
+        source: nginx_cache
+        target: /var/cache/nginx
+        volume:
+          nocopy: true

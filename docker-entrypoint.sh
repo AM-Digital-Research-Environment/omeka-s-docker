@@ -60,14 +60,16 @@ load_secrets() {
         log_error "and recreate the containers: docker compose up -d"
         exit 1
     fi
-    # docker-compose.yml lets SECRETS_DIR stand in for MYSQL_PASSWORD so the
-    # overlay can work; without the overlay this marker is what arrives.
-    if [[ "${MYSQL_PASSWORD:-}" == compose.secrets.yml-is-not-loaded:* ]]; then
+    # docker-compose.yml passes this marker when SECRETS_DIR is set but the
+    # overlay is not loaded. db refuses it too (_docker/mysql).
+    if [[ "${MYSQL_PASSWORD:-}" == compose.secrets.yml-is-not-loaded* ]]; then
         log_error "SECRETS_DIR is set but compose.secrets.yml is not in COMPOSE_FILE."
         log_error "Add it (COMPOSE_FILE=docker-compose.yml:compose.secrets.yml, see .env.example),"
         log_error "or remove SECRETS_DIR and set MYSQL_PASSWORD in .env."
-        log_error "If the database was first initialised by this start, its user now has a"
-        log_error "placeholder password: remove that fresh mysql_data volume before retrying."
+        exit 1
+    fi
+    if [[ -z "${MYSQL_PASSWORD:-}" && -z "${MYSQL_PASSWORD_FILE:-}" ]]; then
+        log_error "You must set MYSQL_PASSWORD in .env."
         exit 1
     fi
     file_env MYSQL_PASSWORD
@@ -147,6 +149,17 @@ fpm_pool_config() {
         exit 1
     fi
 
+    # The size syntax nginx and PHP share. Empty keeps uploads.ini in charge.
+    local upload_max="${UPLOAD_MAX_SIZE:-}" upload_lines=""
+    if [[ -n "$upload_max" ]]; then
+        if [[ ! "$upload_max" =~ ^[1-9][0-9]*[KMGkmg]$ ]]; then
+            log_error "UPLOAD_MAX_SIZE must be a number followed by K, M or G, such as 500M (got '${upload_max}')."
+            exit 1
+        fi
+        upload_lines="php_value[upload_max_filesize] = ${upload_max}
+php_value[post_max_size] = ${upload_max}"
+    fi
+
     cat > /run/php-fpm/zzz-omeka-pool.conf << FPMEOF
 [www]
 pm = dynamic
@@ -160,9 +173,59 @@ request_terminate_timeout = 300s
 php_admin_value[date.timezone] = ${OMEKA_TZ:-UTC}
 php_value[session.cookie_secure] = ${cookie_secure_value}
 php_value[session.cookie_samesite] = ${cookie_samesite}
+${upload_lines}
 FPMEOF
     log_info "PHP-FPM pool: max_children=${PHP_PM_MAX_CHILDREN:-5}, start=${PHP_PM_START_SERVERS:-2}, min_spare=${PHP_PM_MIN_SPARE_SERVERS:-1}, max_spare=${PHP_PM_MAX_SPARE_SERVERS:-3}"
     log_info "Session cookie: Secure=${cookie_secure}, SameSite=${cookie_samesite}"
+}
+
+# Settings that _docker/stack.config.php turns into Omeka configuration. Checked
+# here because a mistake there would only surface when a page or a mail fails.
+check_stack_settings() {
+    local lifetime="${OMEKA_SESSION_LIFETIME:-}"
+    if [[ -n "$lifetime" && ! "$lifetime" =~ ^[1-9][0-9]{2,8}$ ]]; then
+        log_error "OMEKA_SESSION_LIFETIME must be a number of seconds, 100 or more (got '${lifetime}')."
+        exit 1
+    fi
+    if [[ -z "${OMEKA_SMTP_HOST:-}" ]]; then
+        log_warn "OMEKA_SMTP_HOST is not set: unless local.config.php configures a mail transport,"
+        log_warn "Omeka cannot send e-mail (new-user activation, password resets)."
+        return
+    fi
+    case "${OMEKA_SMTP_SECURITY:-tls}" in
+        tls|ssl|none) ;;
+        *) log_error "OMEKA_SMTP_SECURITY must be 'tls', 'ssl' or 'none'."; exit 1 ;;
+    esac
+    if [[ -n "${OMEKA_SMTP_PORT:-}" && ! "$OMEKA_SMTP_PORT" =~ ^[1-9][0-9]{0,4}$ ]]; then
+        log_error "OMEKA_SMTP_PORT must be a port number."
+        exit 1
+    fi
+    if [[ -n "${OMEKA_SMTP_PASSWORD_FILE:-}" ]]; then
+        if [[ -n "${OMEKA_SMTP_PASSWORD:-}" ]]; then
+            log_error "Both OMEKA_SMTP_PASSWORD and OMEKA_SMTP_PASSWORD_FILE are set; set only one of them."
+            exit 1
+        fi
+        if [[ ! -r "$OMEKA_SMTP_PASSWORD_FILE" ]]; then
+            log_error "OMEKA_SMTP_PASSWORD_FILE=${OMEKA_SMTP_PASSWORD_FILE} is missing or not readable by uid $(id -u)."
+            exit 1
+        fi
+    fi
+    log_info "Outgoing mail: ${OMEKA_SMTP_HOST} (${OMEKA_SMTP_SECURITY:-tls})"
+}
+
+# Scratch space for uploads and thumbnailing, on disk (the omeka_tmp volume)
+# instead of the RAM-backed /tmp. PHP, ImageMagick and the background jobs PHP
+# starts all follow TMPDIR.
+use_scratch_volume() {
+    local dir=/var/tmp/omeka
+    if [[ ! -d "$dir" || ! -w "$dir" ]]; then
+        log_warn "${dir} is not writable; using /tmp, which limits uploads to its size."
+        return
+    fi
+    # Left behind by a killed container. A day's grace, because a second php
+    # container (docker compose run) may be using the volume right now.
+    find "$dir" -mindepth 1 -mmin +1440 -delete 2>/dev/null || true
+    export TMPDIR="$dir"
 }
 
 omeka_create_db_config() {
@@ -181,10 +244,13 @@ foreach (['MYSQL_USER', 'MYSQL_PASSWORD', 'MYSQL_DATABASE', 'MYSQL_HOST'] as $na
         fwrite(STDERR, "Missing required environment variable: {$name}\n");
         exit(1);
     }
-    $values[$name] = addcslashes($value, '"');
+    // PHP's INI parser unescapes \\ and \" inside double quotes and expands
+    // ${NAME}, with no escape for the $. So each $ goes in a single-quoted
+    // piece of its own; adjacent pieces are concatenated.
+    $values[$name] = '"' . str_replace('$', '"\'$\'"', addcslashes($value, '"\\')) . '"';
 }
 $config = sprintf(
-    "user = \"%s\"\npassword = \"%s\"\ndbname = \"%s\"\nhost = \"%s\"\nport = 3306\n",
+    "user = %s\npassword = %s\ndbname = %s\nhost = %s\nport = 3306\n",
     $values['MYSQL_USER'],
     $values['MYSQL_PASSWORD'],
     $values['MYSQL_DATABASE'],
@@ -425,6 +491,8 @@ generated_admin_password=""
 
 load_secrets
 fpm_pool_config
+check_stack_settings
+use_scratch_volume
 
 # The DB config must be written first, as it is used during
 # installation!

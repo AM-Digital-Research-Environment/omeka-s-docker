@@ -73,6 +73,7 @@ order. Leave out what you do not use.
 | Position | File | Why there |
 |---|---|---|
 | 1 | `docker-compose.yml` | The base stack |
+| 2 | `compose.images.yml` | Prebuilt images instead of a local build. Not together with `compose.immutable.yml` or an overlay that adds modules |
 | 2 | `compose.immutable.yml` | Replaces the web and php volume lists wholesale, so anything listed before it loses its mounts. CI rejects the other order |
 | 3 | `compose.secrets.yml` | Swaps the four credentials for files; deployment overlays build on the result |
 | 4 | `compose.analytics.yml` | Adds Matomo and three nginx templates; replaces web's `NGINX_ENVSUBST_FILTER`, so an overlay after it that also extends that list must include `MATOMO_SITE_ID` ([ANALYTICS.md](ANALYTICS.md)) |
@@ -116,7 +117,7 @@ not running and healthy. Use the institution's existing monitoring to call it.
 
 PHP's per-request limit remains in `uploads.ini`; the FPM pool size has separate
 settings. Cache and tmpfs allocations also count against the container limit.
-Database buffer-pool tuning is documented separately in `DB_TUNING.md`.
+`DB_BUFFER_POOL` sizes MySQL's cache; see `DB_TUNING.md`.
 Keep memory/CPU limits at least as large as Compose's reservations, or adjust
 reservations in your overlay as well.
 

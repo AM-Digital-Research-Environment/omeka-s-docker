@@ -51,6 +51,17 @@ services:
         read_only: true
         volume:
           nocopy: true
+      # Request bodies and large responses are spooled here. On disk, not on a
+      # tmpfs: nginx writes a whole upload to this directory before PHP sees
+      # it, so a RAM-backed one has to be larger than every concurrent upload
+      # together (the former 64M one failed uploads over ~64 MB with a 500).
+      # nocopy leaves the volume root-owned 0755: only the subdirectories nginx
+      # creates for its workers are writable by them. Safe to delete anytime.
+      - type: volume
+        source: nginx_cache
+        target: /var/cache/nginx
+        volume:
+          nocopy: true
     environment:
       # Substituted into the nginx templates at container start (see
       # /etc/nginx/templates/). Values come from .env (gitignored).
@@ -71,7 +82,14 @@ services:
       # `off`, the default, leaves the API unthrottled as before.
       - NGINX_API_RATE_LIMIT=${NGINX_API_RATE_LIMIT:-off}
       - NGINX_API_RATE=${NGINX_API_RATE:-10r/s}
-      - NGINX_ENVSUBST_FILTER=^(SERVER_NAME|FRAME_ANCESTORS|NGINX_TRUSTED_PROXY_CIDR|NGINX_HSTS_MAX_AGE|NGINX_API_RATE_LIMIT|NGINX_API_RATE)$$
+      # Login and password-reset requests per client address: NGINX_LOGIN_BURST
+      # requests at once, then NGINX_LOGIN_RATE. Raise them when many people
+      # sign in from one address (a class behind a campus NAT).
+      - NGINX_LOGIN_RATE=${NGINX_LOGIN_RATE:-5r/m}
+      - NGINX_LOGIN_BURST=${NGINX_LOGIN_BURST:-3}
+      # Largest upload (whole form submission). php reads the same variable.
+      - UPLOAD_MAX_SIZE=${UPLOAD_MAX_SIZE:-100M}
+      - NGINX_ENVSUBST_FILTER=^(SERVER_NAME|FRAME_ANCESTORS|NGINX_TRUSTED_PROXY_CIDR|NGINX_HSTS_MAX_AGE|NGINX_API_RATE_LIMIT|NGINX_API_RATE|NGINX_LOGIN_RATE|NGINX_LOGIN_BURST|UPLOAD_MAX_SIZE)$$
     depends_on:
       php:
         condition: service_healthy
@@ -93,9 +111,7 @@ services:
       # The entrypoint runs as root and renders/owns everything here before
       # dropping to the nginx user for the workers, which only ever read it.
       # So these are root-owned 0755 rather than world-writable: a compromised
-      # worker cannot then rewrite a rendered config or drop a file into the
-      # cache directory.
-      - /var/cache/nginx:mode=0755,size=64M
+      # worker cannot then rewrite a rendered config.
       - /var/run:mode=0755,size=1M
       - /tmp:mode=1777,size=64M
       # Holds nginx configs rendered from /etc/nginx/templates/ at startup.
@@ -113,7 +129,10 @@ services:
           cpus: '0.05'
           memory: 64M
     healthcheck:
-      test: ["CMD-SHELL", "curl -sfo /dev/null http://localhost/ || exit 1"]
+      # A static file, not a page: every anonymous page view stores a session
+      # row in the database, which made this probe write 2,880 of them a day.
+      # PHP has its own healthcheck.
+      test: ["CMD-SHELL", "curl -sfo /dev/null http://localhost/application/asset/css/style.css || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -156,21 +175,27 @@ services:
       - ${OMEKA_LOCAL_CONFIG:-./_docker/local.config.php}:/var/www/html/config/local.config.php:ro
       - ./uploads.ini:/usr/local/etc/php/conf.d/uploads.ini:ro
       - ./sideload:/var/www/html/sideload:rw
-      # Persistent PHP session store (off tmpfs) so php restarts don't log
-      # everyone out / invalidate CSRF tokens. See Dockerfile (92-sessions.ini).
+      # PHP's own file-based session store, for anything that runs outside
+      # Omeka's bootstrap. Omeka itself keeps logins and CSRF tokens in the
+      # database (table `session`). See Dockerfile (92-sessions.ini).
       - php_sessions:/var/lib/php-sessions:rw
+      # Uploads in progress and thumbnailing scratch files. On disk, so a large
+      # upload does not count toward the memory limit; the entrypoint points
+      # TMPDIR here and clears leftovers. Safe to delete while php is stopped.
+      - omeka_tmp:/var/tmp/omeka:rw
     # A mapping rather than a list, so compose.secrets.yml can delete single
     # keys with `!reset` (it cannot do that to list entries).
     environment:
       MYSQL_HOST: db
       MYSQL_DATABASE: ${MYSQL_DATABASE:-omeka}
       MYSQL_USER: ${MYSQL_USER:-omeka}
-      # Required, unless SECRETS_DIR is set for compose.secrets.yml, which
-      # replaces it with a file. Compose interpolates this file before any
-      # overlay is merged, so the overlay cannot lift the requirement itself.
-      # Without that overlay the marker value below is what php receives, and
-      # the entrypoint refuses to start with it. Keep in sync with db.
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-compose.secrets.yml-is-not-loaded:${SECRETS_DIR:?You must set MYSQL_PASSWORD in .env (or SECRETS_DIR, with compose.secrets.yml)}}
+      # Required, unless compose.secrets.yml replaces it with a file. db and
+      # php refuse to start when it is empty, or when it is the marker below
+      # (SECRETS_DIR set, but that overlay not loaded). Not a ${...:?} check:
+      # Compose interpolates this file before merging, so the overlay could
+      # not lift it, and nesting one here fails before Compose 5.1. Keep in
+      # sync with db.
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-${SECRETS_DIR:+compose.secrets.yml-is-not-loaded}}
       OMEKA_VERSION: ${OMEKA_VERSION:-4.3.0}
       # First-start only. The entrypoint always installs Omeka on the first
       # start: with all three set it creates this admin, otherwise
@@ -198,6 +223,26 @@ services:
       # drop a Secure cookie and nobody could log in.
       OMEKA_SESSION_COOKIE_SECURE: ${OMEKA_SESSION_COOKIE_SECURE:-false}
       OMEKA_SESSION_COOKIE_SAMESITE: ${OMEKA_SESSION_COOKIE_SAMESITE:-Lax}
+      # Seconds an idle session is kept; empty means Omeka's own 14 days.
+      OMEKA_SESSION_LIFETIME: ${OMEKA_SESSION_LIFETIME:-}
+      # Largest upload; nginx gets the same variable. Empty leaves uploads.ini
+      # (100M) in charge.
+      UPLOAD_MAX_SIZE: ${UPLOAD_MAX_SIZE:-}
+      # Outgoing mail (account activation, password resets, module notices).
+      # The image has no local mail server, so without OMEKA_SMTP_HOST nothing
+      # is sent. Read by _docker/stack.config.php. OMEKA_SMTP_PASSWORD_FILE
+      # names a mounted file to use instead of OMEKA_SMTP_PASSWORD.
+      OMEKA_SMTP_HOST: ${OMEKA_SMTP_HOST:-}
+      OMEKA_SMTP_PORT: ${OMEKA_SMTP_PORT:-}
+      OMEKA_SMTP_SECURITY: ${OMEKA_SMTP_SECURITY:-}
+      OMEKA_SMTP_USERNAME: ${OMEKA_SMTP_USERNAME:-}
+      OMEKA_SMTP_PASSWORD: ${OMEKA_SMTP_PASSWORD:-}
+      OMEKA_SMTP_PASSWORD_FILE: ${OMEKA_SMTP_PASSWORD_FILE:-}
+      OMEKA_SMTP_HELO: ${OMEKA_SMTP_HELO:-}
+      OMEKA_MAIL_FROM: ${OMEKA_MAIL_FROM:-}
+      # Prefixes of vocabularies not to import at start (comma-separated), e.g.
+      # frapo,fabio,geo,marcrel for none of the bundled ones.
+      OMEKA_SKIP_VOCABULARIES: ${OMEKA_SKIP_VOCABULARIES:-}
       # At start the entrypoint installs modules that are on disk but not yet
       # installed in the database. false leaves that to the admin, so a module
       # an admin deliberately uninstalled stays uninstalled.
@@ -270,8 +315,9 @@ services:
     # mysqldump, has no use for binary logs, which otherwise pile up on the
     # data volume (4.9 GB on the reference host). DB_TUNING.md shows how to
     # turn them back on for point-in-time recovery.
+    # --mysqlx=OFF: nothing here speaks the X Protocol, so its port stays shut.
     command: >-
-      --innodb-buffer-pool-size=512M
+      --innodb-buffer-pool-size=${DB_BUFFER_POOL:-512M}
       --innodb-log-buffer-size=32M
       --innodb-redo-log-capacity=256M
       --innodb-write-io-threads=4
@@ -287,13 +333,14 @@ services:
       --join-buffer-size=2M
       --thread-cache-size=8
       --skip-log-bin
+      --mysqlx=OFF
     volumes:
       - mysql_data:/var/lib/mysql:rw
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-omeka}
       MYSQL_USER: ${MYSQL_USER:-omeka}
       # See the php service: the same expression, so the two cannot differ.
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-compose.secrets.yml-is-not-loaded:${SECRETS_DIR:?You must set MYSQL_PASSWORD in .env (or SECRETS_DIR, with compose.secrets.yml)}}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-${SECRETS_DIR:+compose.secrets.yml-is-not-loaded}}
       MYSQL_RANDOM_ROOT_PASSWORD: "yes"
     networks:
       - backend
@@ -305,6 +352,9 @@ services:
     # so a fresh named volume is seeded with that owner and initialises fine;
     # an existing volume was written by mysqld running as 999 all along.
     user: "999:999"
+    # Docker's default is 10 seconds, after which it kills mysqld mid-flush and
+    # the next start has to run crash recovery.
+    stop_grace_period: 1m
     # Security hardening
     security_opt:
       - no-new-privileges:true
@@ -312,7 +362,7 @@ services:
       - ALL
     read_only: true
     tmpfs:
-      # Socket, mysqlx socket and pid file.
+      # Socket and pid file.
       - /var/run/mysqld:uid=999,gid=999,mode=0755,size=1M
       # tmpdir: filesort merge files and online-DDL sort files (innodb_tmpdir
       # defaults to it). Its pages count toward DB_MEMORY_LIMIT. An ALTER TABLE
@@ -338,14 +388,10 @@ services:
       # server listens on 3306 — and php then races ahead into "connection
       # refused" during its install.
       #
-      # The password comes from MYSQL_PASSWORD_FILE when compose.secrets.yml
-      # provides one, else from MYSQL_PASSWORD, so one test serves both modes.
-      test:
-        - CMD-SHELL
-        - >-
-          password="$${MYSQL_PASSWORD:-}";
-          if [ -n "$${MYSQL_PASSWORD_FILE:-}" ]; then password="$$(cat "$$MYSQL_PASSWORD_FILE")"; fi;
-          mysqladmin ping -h 127.0.0.1 -u"$$MYSQL_USER" -p"$$password" --silent
+      # No credentials: `mysqladmin ping` succeeds as soon as the server
+      # answers, "access denied" included, so the password need not appear in a
+      # command line every 30 seconds.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -437,6 +483,11 @@ volumes:
   typesense_data:
     driver: local
   php_sessions:
+    driver: local
+  # Scratch space, never backed up.
+  omeka_tmp:
+    driver: local
+  nginx_cache:
     driver: local
 
 networks:

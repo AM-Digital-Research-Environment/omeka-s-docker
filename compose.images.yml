@@ -1,0 +1,32 @@
+# Prebuilt images overlay (opt-in): run the images published with each release
+# instead of building them on this machine. For a small server, or a quick try:
+# no build tools, no ten-minute first build, amd64 and arm64.
+#
+# In .env, with the release you checked out (`git describe --tags`):
+#
+#   COMPOSE_FILE=docker-compose.yml:compose.images.yml
+#   OMEKA_IMAGE_TAG=v2.14.0
+#
+# then `docker compose up -d`. To update: check out the new release, set its tag
+# here, and run `bash scripts/rebuild-code.sh`, which pulls instead of building.
+#
+# The images hold the default modules and themes only. Your own are installed
+# from the admin panel as usual (they live on volumes), but everything marked
+# "rebuild" in docs/CONFIGURATION.md (ENABLE_IIIF, EXTRA_MODULES, OMEKA_VERSION,
+# local-modules/...) needs a local build, so those settings do nothing here.
+# For the same reason this does not combine with compose.immutable.yml or a
+# deployment overlay that adds modules, such as compose.amira.yml.
+#
+# Order: directly after docker-compose.yml, before compose.secrets.yml,
+# compose.analytics.yml and compose.tls.yml.
+
+services:
+  php:
+    build: !reset null
+    image: ${OMEKA_IMAGE_REGISTRY:-ghcr.io/am-digital-research-environment/omeka-s-docker}/php:${OMEKA_IMAGE_TAG:?Set OMEKA_IMAGE_TAG in .env to the release you checked out}
+  web:
+    build: !reset null
+    image: ${OMEKA_IMAGE_REGISTRY:-ghcr.io/am-digital-research-environment/omeka-s-docker}/web:${OMEKA_IMAGE_TAG:?Set OMEKA_IMAGE_TAG in .env to the release you checked out}
+  db:
+    build: !reset null
+    image: ${OMEKA_IMAGE_REGISTRY:-ghcr.io/am-digital-research-environment/omeka-s-docker}/db:${OMEKA_IMAGE_TAG:?Set OMEKA_IMAGE_TAG in .env to the release you checked out}

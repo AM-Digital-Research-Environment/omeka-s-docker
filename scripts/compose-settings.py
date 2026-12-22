@@ -48,10 +48,29 @@ def resolve(config, args):
     if command == "manifests":
         build = config["services"]["php"].get("build", {})
         settings = build.get("args", {})
-        paths = ["_docker/default-modules.txt", "_docker/extra-modules.txt",
-                 "_docker/extra-themes.txt", settings.get("EXTRA_MODULES_FILE"),
-                 settings.get("EXTRA_THEMES_FILE")]
+        # `manifests` lists them all; `manifests modules` / `manifests themes`
+        # only that kind. The IIIF list counts only where it is built in.
+        iiif = str(settings.get("ENABLE_IIIF", "")).lower() == "true"
+        kinds = {
+            "modules": ["_docker/default-modules.txt", "_docker/extra-modules.txt",
+                        settings.get("EXTRA_MODULES_FILE"),
+                        "_docker/iiif-modules.txt" if iiif else None],
+            "themes": ["_docker/default-themes.txt", "_docker/extra-themes.txt",
+                       settings.get("EXTRA_THEMES_FILE")],
+        }
+        paths = kinds[values[0]] if values else kinds["modules"] + kinds["themes"]
         return list(dict.fromkeys(p for p in paths if p))
+    if command == "extension-layout":
+        # "volume": modules/themes are admin-managed volumes that shadow the
+        # image's copies (the default). "image": compose.immutable.yml.
+        mounts = config["services"]["php"].get("volumes", [])
+        on_volume = any(m.get("target") == "/var/www/html/modules" for m in mounts)
+        return ["volume" if on_volume else "image"]
+    if command == "image-source":
+        # "pull" with compose.images.yml, which removes the build sections.
+        return ["build" if config["services"]["php"].get("build") else "pull"]
+    if command == "php-env-names":
+        return sorted(config["services"]["php"].get("environment") or {})
     raise ValueError(f"Unknown setting: {command}")
 
 

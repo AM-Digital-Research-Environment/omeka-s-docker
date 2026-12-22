@@ -40,7 +40,8 @@ and Caddy obtains new certificates if you switch the overlay on later.
 |---|---|
 | Omeka itself and its libraries | They come from the image. The repository, at the revision you built from, is the record of them; deployment configuration is backed up separately |
 | Typesense search index | Derived from Omeka; a live filesystem copy is not a supported database snapshot |
-| Login sessions | Nothing worth keeping; people simply log in again |
+| Login sessions | The database dump has the `session` table without its rows. On a public site they are mostly crawlers' and can be a fifth of the dump; after a restore, people simply log in again |
+| `omeka_tmp`, `nginx_cache`, `php_sessions` | Scratch files |
 | `caddy_config` (with `compose.tls.yml`) | Caddy's autosaved running configuration, rewritten from the Caddyfile at every start |
 | `dre_visualizations_private` (AMIRA only) | Rebuilt from the database by the admin "Regenerate" action |
 | `sparql_data`, `sparql_socket` (AMIRA only) | The SPARQL endpoint reloads its store from the Linked Data dump, which is in `omeka_media` |
@@ -133,6 +134,10 @@ without its `-- Dump completed` trailer was probably cut off, and restore warns.
 configuration file back as `_docker/restored-local.config.php` for you to review
 rather than overwriting yours, recreates the database, and starts the site.
 
+An existing `.env` is kept. If its `OMEKA_SECRET_KEY` is not the backup's, restore
+warns: values Omeka encrypted with the backup's key stay unreadable until that
+key is back.
+
 With `compose.secrets.yml`, restore puts back any secret file that is missing
 from `SECRETS_DIR` (mode `0644`, in a `0700` folder it creates if needed) and
 keeps the ones already there, like an existing `.env`: the database user's
@@ -177,13 +182,25 @@ Keep a week of nightly backups:
 
 `--keep N` prunes after the new snapshot is complete and checksummed, so a
 failed run never costs you an older good copy. It only ever considers its own
-dated directories under `backups/`, skips unfinished ones, and refuses to run
-at all alongside an explicit backup directory. `BACKUP_KEEP=7` in the
+dated directories under `backups/`, and refuses to run
+at all alongside an explicit backup directory. Unfinished backups do not count
+toward N; they are deleted once they are two days old. `BACKUP_KEEP=7` in the
 environment does the same thing.
 
 Every snapshot is a **full** copy of the database and media — roughly 4 GB on a
 mid-size collection — so an unpruned `backups/` grows without limit. Set a
 retention number from the first day.
+
+**Get told when one fails.** Cron only writes to a log. `BACKUP_ON_FAILURE` and
+`BACKUP_ON_SUCCESS` are commands the script runs at the end, set on the cron line:
+
+```cron
+0 3 * * * cd /path/to/omeka-s-docker && BACKUP_ON_FAILURE='echo "Omeka backup failed" | mail -s "Omeka backup" you@example.edu' bash scripts/backup.sh --keep 7
+```
+
+A success ping to a monitoring service that expects one every day
+(`BACKUP_ON_SUCCESS='curl -fsS https://…'`) also catches the case where the
+server is off or cron never ran.
 
 > Do not hand-roll this with `find … -exec rm -rf`. The obvious form,
 > `find backups/ -maxdepth 1 -type d -mtime +7 -exec rm -rf {} +`, also matches

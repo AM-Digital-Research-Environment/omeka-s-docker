@@ -33,6 +33,7 @@ the helper scripts always rebuild both.
 | `/var/www/html/modules` | `omeka_modules` volume | PHP; the web server reads it read-only |
 | `/var/www/html/themes` | `omeka_themes` volume | PHP; the web server reads it read-only |
 | `/var/lib/php-sessions` | `php_sessions` volume | PHP |
+| `/var/tmp/omeka` | `omeka_tmp` volume (uploads in progress, scratch files) | PHP |
 | `/var/www/html/config/database.ini` | Memory only, rewritten on every start, mode `0600` | The startup script |
 | `/var/www/html/config/local.config.php` | A file on the host | Nobody — mounted read-only |
 | `/tmp` and a few small working directories | Memory only | PHP |

@@ -121,7 +121,7 @@ set the [HTTPS settings](#https-settings-in-env) in `.env`.
 | **Only one PHP file can execute** | See [What the site serves](CUSTOMISING.md#what-the-site-serves) |
 | **Private files aren't served** | Configuration, logs, source code, and dependency lists all return 404 |
 | **Resource limits** | Each service has a CPU and memory cap, so one misbehaving part can't take the machine down |
-| **Login is rate-limited** | 5 attempts per minute on the admin login page |
+| **Login is rate-limited** | 5 requests per minute and address on the login page, and as many on the password-reset page |
 | **API rate limit, if you want it** | `NGINX_API_RATE_LIMIT=on` caps each client on the REST API; see [below](#api-rate-limit) |
 | **Versions are locked** | Every image is pinned to an exact published build, so a rebuild can't silently pull something different |
 
@@ -234,7 +234,7 @@ server {
     # Enable HSTS only after the cert pipeline is confirmed working
     # add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
 
-    # Match the container's upload limit (Omeka allows 100 MB)
+    # Match the container's upload limit (UPLOAD_MAX_SIZE in .env)
     client_max_body_size 100M;
 
     location / {
@@ -254,7 +254,7 @@ server {
 Key points:
 
 - The HTTP block redirects to HTTPS **except** for `/.well-known/acme-challenge/` — needed if you use certbot HTTP-01 challenges.
-- `client_max_body_size 100M` to match the container's upload limit.
+- `client_max_body_size` to match the container's upload limit: raise it together with `UPLOAD_MAX_SIZE` in `.env`.
 - Forward `Host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host`.
 - HSTS is **commented out** in the example. Leave it commented until your first successful real-cert load (see section 5), then uncomment and reload.
 
@@ -405,7 +405,34 @@ It prunes only after the new snapshot is complete and checksummed. Use
 Nothing runs a backup until you add that cron entry, and a backup on the same
 disk is lost with the disk: copy each snapshot off the host as well.
 [BACKUP_RESTORE.md](BACKUP_RESTORE.md#a-retention-schedule-to-copy) has a
-schedule to copy, including the off-host step.
+schedule to copy, including the off-host step, and shows how to be told when a
+backup fails.
+
+### Visitor sessions and logs
+
+Omeka stores a session in the database for every visit, and a crawler that
+ignores cookies starts a new one with every page. They stay for 14 days: the
+reference site had 920,000 rows (940 MB), all but a handful anonymous. Omeka
+also never rotates `logs/application.log`. One daily job handles both:
+
+```bash
+30 2 * * * <user> cd /path/to/omeka-s-docker && bash scripts/maintenance.sh
+```
+
+It deletes anonymous sessions older than a day and leaves signed-in users alone.
+See what it would do first with `--dry-run`. The first run on an old site can take
+several minutes; the site stays up. MySQL reuses the freed space but does not
+return it to the disk; to shrink the file once, in a quiet moment (it needs
+free space for a copy of what is left):
+
+```bash
+docker compose exec db sh -c 'mysql -h 127.0.0.1 -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e "OPTIMIZE TABLE session"'
+```
+
+To have fewer of them in the first place, keep crawlers off the pages that
+multiply without end, such as faceted browse and search URLs: a `robots.txt`
+with `Disallow` rules for them (some modules manage one; or serve a file from
+your HTTPS proxy), and a block at the proxy for the bots that ignore it.
 
 ### Disk housekeeping
 
@@ -573,12 +600,12 @@ fix; they are the things to know before trusting an assumption.
   requests can exceed the default 1536M before OPcache, APCu and tmpfs are
   counted. The `OOMKilled` flag also does not catch every worker-level OOM —
   check host and kernel logs when diagnosing a mysterious 502.
-- **Pinned base images do not make a rebuild reproducible on their own.** Some
-  upstream extension references track a branch by design, so two builds of the
-  same commit can contain different module code. Use reviewed release-archive
-  URLs in your own manifests where reproducibility matters —
-  `scripts/update-module.sh` keeps those pins moving deliberately and leaves a
-  reviewable diff; a branch ref leaves no such record.
+- **A rebuild is as reproducible as your own manifests.** The bundled modules
+  and themes are pinned to release archives. A plain module name or a `gh:`
+  line without a tag in your lists gets whatever is newest that day, so two
+  builds can differ: use release-archive URLs there too.
+  `scripts/update-module.sh` moves those pins and leaves a reviewable diff.
+  Operating-system packages always come in their newest version, on purpose.
 - **The media layout marker detects uninitialized storage, not a matched pair.**
   `.immutable-layout-v1` stops the stack booting an installed database against
   an empty media volume. It is not a cryptographic association between a
@@ -636,8 +663,8 @@ Three traps:
   reclaimed, not evidence of anonymous pressure. Compare `anon` before
   reacting.
 - **A container's `tmpfs` mounts count against its own limit.** `web` looks
-  idle at ~10M, but `/var/cache/nginx` and `/tmp` can legitimately grow to
-  ~130M inside its 256M.
+  idle at ~10M, but its `/tmp` can grow to 64M inside its 256M. Uploads are
+  spooled to volumes, not to tmpfs, so they do not count.
 
 Typesense is the tightest service here (~363M anon in 512M). If the collection
 grows substantially, raise `SEARCH_MEMORY_LIMIT` and take the headroom from
