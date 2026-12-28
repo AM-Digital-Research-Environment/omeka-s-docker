@@ -20,7 +20,7 @@ jobs:
   ci:
     # Not in forks: they cannot push to this registry path.
     if: github.repository == 'AM-Digital-Research-Environment/omeka-s-docker'
-    uses: ./.github/workflows/ci.yml
+    uses: $/.github/workflows/ci.yml
 
   build:
     name: Build ${{ matrix.image }} (${{ matrix.arch }})
