@@ -2,7 +2,8 @@
 // Checks what _docker/stack.config.php makes of the environment. No Omeka needed.
 $load = static function (array $env): array {
     foreach (['OMEKA_SESSION_LIFETIME', 'OMEKA_MAIL_FROM', 'OMEKA_SMTP_HOST', 'OMEKA_SMTP_PORT', 'OMEKA_SMTP_SECURITY',
-        'OMEKA_SMTP_USERNAME', 'OMEKA_SMTP_PASSWORD', 'OMEKA_SMTP_PASSWORD_FILE', 'OMEKA_SMTP_HELO'] as $name) {
+        'OMEKA_SMTP_USERNAME', 'OMEKA_SMTP_PASSWORD', 'OMEKA_SMTP_PASSWORD_FILE', 'OMEKA_SMTP_HELO',
+        'OMEKA_SAVE_EMPTY_SESSIONS', 'PAGE_CACHE_SECONDS'] as $name) {
         putenv(isset($env[$name]) ? "$name=$env[$name]" : $name);
     }
     return require __DIR__ . '/../../_docker/stack.config.php';
@@ -37,13 +38,27 @@ $cases = [
 ];
 $failed = 0;
 foreach ($cases as $name => [$env, $expected]) {
-    $actual = $load($env);
+    // Without the listener for anonymous visitors, which the next cases cover.
+    $actual = $load($env + ['OMEKA_SAVE_EMPTY_SESSIONS' => 'true']);
     $ok = $actual == $expected;
     echo $ok ? 'ok   ' : 'FAIL ', $name, "\n";
     if (!$ok) {
         $failed++;
         var_export($actual);
     }
+}
+$listener = 'OmekaStack\\AnonymousVisitors';
+foreach ([
+    'empty sessions are dropped by default' => [[], 0],
+    'the page cache time reaches the listener' => [['PAGE_CACHE_SECONDS' => '60'], 60],
+    'empty sessions can be kept' => [['OMEKA_SAVE_EMPTY_SESSIONS' => 'true', 'PAGE_CACHE_SECONDS' => '60'], null],
+] as $name => [$env, $expected]) {
+    $config = $load($env);
+    $factory = $config['service_manager']['factories'][$listener] ?? null;
+    $actual = $factory ? (new ReflectionFunction($factory))->getClosureUsedVariables()['pageCacheSeconds'] : null;
+    $ok = $actual === $expected && ($config['listeners'] ?? []) === ($factory ? [$listener] : []);
+    echo $ok ? 'ok   ' : 'FAIL ', $name, "\n";
+    $failed += $ok ? 0 : 1;
 }
 unlink($secret);
 exit($failed ? 1 : 0);

@@ -52,7 +52,10 @@ jobs:
           php -l _docker/vocabularies/import-vocabularies.php
           php -l _docker/local.config.php
           php -l _docker/stack.config.php
+          php -l _docker/AnonymousVisitors.php
           php .github/scripts/test-stack-config.php
+          php -l .github/fixtures/create-site.php
+          php -l .github/scripts/test-anonymous-visitors.php
           php -l .github/fixtures/ImmutableProbe/Module.php
           php -l .github/fixtures/ImmutableProbe/config/module.config.php
           for file in _docker/vocabularies/*.json deploy/amira/vocabularies/*.json; do
@@ -321,3 +324,19 @@ jobs:
       # and Matomo's database and configuration through backup/restore.
       - name: Smoke test — ${{ matrix.variant }}
         run: bash .github/scripts/smoke.sh "${{ matrix.variant }}"
+
+  upgrade:
+    name: upgrade from the previous release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: validate
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # An existing site is what most releases are installed on: content, media,
+      # live modules, the search index and signed-in users have to survive
+      # scripts/rebuild-code.sh --all from the last release to this commit.
+      - name: Install the previous release, then update it
+        run: bash .github/scripts/test-upgrade.sh

@@ -19,23 +19,28 @@ RUN apk add --no-cache curl \
 FROM ghcr.io/mlocati/php-extension-installer:2.13.4@sha256:584fcc217b94a10187367552f6571cd8680ee4bf22bd752f1087a7d55e35e7de AS php-extension-installer
 FROM composer/composer:2.11.4-bin@sha256:d3e0428ae2845c9a97ffc106720a3eacd8316729f976b760b29c226a84fce6af AS composer-bin
 
-FROM php:8.5.13-fpm-trixie@sha256:d553ecd923f2c205b416b0823015d9dc1553ac6f45cc9eda534eccb5fa7fd1d9 AS runtime
+FROM php:8.5.13-fpm-trixie@sha256:d553ecd923f2c205b416b0823015d9dc1553ac6f45cc9eda534eccb5fa7fd1d9 AS php-build
+
+# How the php image is put together:
+#
+#   php-build    PHP, its extensions (compiled here) and the runtime tools
+#   omeka-code   php-build + Omeka, its modules and themes, all downloaded
+#   php-os       php-build + today's Debian updates - the compiler
+#   runtime      php-os as one layer + the code from omeka-code + settings
+#
+# omeka-code and php-os are siblings on purpose: applying OS updates neither
+# compiles an extension nor downloads a module again, so it cannot change which
+# version of a module is in the image either.
 
 ARG OMEKA_ROOT=/var/www/html
-ARG OMEKA_VERSION=4.3.0
-ARG EXTRA_MODULES_FILE=_docker/empty-modules.txt
-ARG EXTRA_THEMES_FILE=_docker/empty-themes.txt
-ARG EXTRA_MODULES=""
-ARG EXTRA_THEMES=""
-ARG ENABLE_IIIF=false
-ARG OMEKA_ASSET_REFRESH=stable
 
 # We're never going to be able to give feedback to apt during build
 ENV DEBIAN_FRONTEND=noninteractive
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+# No upgrade here: the php-os stage does it, where it can be repeated.
+RUN apt-get update && apt-get install -y --no-install-recommends \
     libgmp10 \
     libtidy58 \
     ghostscript \
@@ -98,6 +103,20 @@ RUN chown -R www-data:www-data "$OMEKA_ROOT" \
     && mkdir -p /var/www/.cache \
     && chown www-data:www-data /var/www/.cache
 
+COPY --from=toolfetcher --chmod=0755 /omeka-s-cli.phar /usr/local/bin/omeka-s-cli
+COPY --from=composer-bin /composer /usr/bin/composer
+
+FROM php-build AS omeka-code
+
+ARG OMEKA_ROOT=/var/www/html
+ARG OMEKA_VERSION=4.3.0
+ARG EXTRA_MODULES_FILE=_docker/empty-modules.txt
+ARG EXTRA_THEMES_FILE=_docker/empty-themes.txt
+ARG EXTRA_MODULES=""
+ARG EXTRA_THEMES=""
+ARG ENABLE_IIIF=false
+ARG OMEKA_ASSET_REFRESH=stable
+
 USER www-data
 
 # Composer's default cache dir is $HOME/.composer (= /var/www/.composer), which
@@ -112,9 +131,6 @@ USER www-data
 ENV COMPOSER_CACHE_DIR=/var/www/.cache/composer
 
 WORKDIR /var/www/html
-
-COPY --from=toolfetcher --chmod=0755 /omeka-s-cli.phar /usr/local/bin/omeka-s-cli
-COPY --from=composer-bin /composer /usr/bin/composer
 
 # OMEKA_VERSION=latest resolves to whatever is current at build time, which is by
 # definition untested against this image; the entrypoint warns when it sees it.
@@ -245,15 +261,77 @@ RUN shopt -s nullglob \
     done < /tmp/vendor-security-floors.txt \
     && rm -rf /var/www/.cache/composer
 
-# Settings that come from .env (mail, session lifetime) are a PHP file of their
-# own, loaded just before local.config.php so that file still wins. Omeka's
+# Settings that come from .env (mail, sessions, page cache) are a PHP file of
+# their own, loaded just before local.config.php so that file still wins. Omeka's
 # list of config files is in core code; the build fails if that line ever
 # changes shape rather than ship an image that ignores the settings.
-COPY --chown=www-data:www-data _docker/stack.config.php ${OMEKA_ROOT}/config/stack.config.php
+COPY --chown=www-data:www-data _docker/stack.config.php _docker/AnonymousVisitors.php ${OMEKA_ROOT}/config/
 RUN config="${OMEKA_ROOT}/application/config/application.config.php" \
     && sed -i "s#^\( *\)OMEKA_PATH . '/config/local.config.php',#\1OMEKA_PATH . '/config/stack.config.php',\n&#" "$config" \
     && test "$(grep -A1 -F "/config/stack.config.php'," "$config" | grep -cF "/config/local.config.php',")" = 1 \
     && php -l "$config"
+
+# Debian's current updates, and nothing left of the compiler.
+FROM php-build AS php-os
+
+# Docker reuses this layer until its inputs change, and the base image's digest
+# changes only now and then: without a new value here a rebuild months later
+# still ships the packages of the first build. scripts/rebuild-code.sh passes
+# today's date.
+ARG OS_PACKAGE_REFRESH=stable
+
+# PHP is built, so gcc, binutils, the kernel and libc headers and PHP's own
+# sources have no use at runtime. They are a quarter of the image and nearly
+# half of what a vulnerability scanner lists for it. Names rather than
+# $PHPIZE_DEPS: that list holds virtual packages, which apt does not remove.
+# gcc-*-base stays, libgcc needs it. The build fails if the removal took a
+# library or a tool the site uses with it.
+RUN <<'OS'
+set -euo pipefail
+echo "OS packages as of: ${OS_PACKAGE_REFRESH}"
+apt-get update
+apt-get upgrade -y
+
+mapfile -t toolchain < <(dpkg-query -W -f '${Package}\n' | grep -E \
+    -e '^(autoconf|m4|make|patch|re2c|dpkg-dev|pkgconf|pkgconf-bin|pkg-config|libc6-dev|libc-dev-bin|linux-libc-dev|libcrypt-dev|libbinutils)$' \
+    -e '^(binutils|cpp|g\+\+)(-.+)?$' \
+    -e '^gcc(-[0-9]+)?(-[a-z0-9-]+-linux-gnu)?$' \
+    -e '^lib(gcc|stdc\+\+)-[0-9]+-dev$')
+apt-get purge -y --auto-remove "${toolchain[@]}"
+rm -rf /usr/src/php.tar.xz* /usr/local/include/php /usr/local/lib/php/build
+apt-get clean
+rm -rf /var/lib/apt/lists/*
+
+for tool in cc gcc g++ ld make; do
+    if command -v "$tool"; then echo "ERROR: $tool is still installed." >&2; exit 1; fi
+done
+for tool in php php-fpm composer omeka-s-cli curl git wget unzip gs convert vips pdftoppm cgi-fcgi; do
+    command -v "$tool" >/dev/null || { echo "ERROR: $tool is gone." >&2; exit 1; }
+done
+if find /usr/local/bin/php /usr/local/sbin/php-fpm /usr/local/lib/php/extensions -type f \
+    -exec ldd {} + | grep 'not found'; then
+    echo "ERROR: PHP or an extension lost a library it needs." >&2
+    exit 1
+fi
+php-fpm -t
+OS
+
+# One layer without what the stages above added and removed again: deleting a
+# file in a later layer hides it but still ships it. A copy carries no image
+# settings, so the ones of the php image that matter are repeated here; the
+# smoke test compares them with the base image.
+FROM scratch AS runtime
+COPY --from=php-os / /
+
+ARG OMEKA_ROOT=/var/www/html
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    PHP_INI_DIR=/usr/local/etc/php \
+    DEBIAN_FRONTEND=noninteractive \
+    COMPOSER_CACHE_DIR=/var/www/.cache/composer
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+WORKDIR /var/www/html
+STOPSIGNAL SIGQUIT
+EXPOSE 9000
 
 # PHP's own session files go to a dedicated volume (mounted in
 # docker-compose.yml) instead of the default tmpfs /tmp. Omeka keeps its logins
@@ -274,7 +352,6 @@ RUN config="${OMEKA_ROOT}/application/config/application.config.php" \
 # root-owned 0755 instead, and the container cannot repair it afterwards
 # because it runs as www-data with CAP_CHOWN dropped. Creating only the parent
 # is not enough — that was the actual failure when this volume was introduced.
-USER root
 RUN mkdir -p /var/lib/php-sessions /var/lib/omeka/dre-visualizations /var/tmp/omeka /run/omeka /run/php-fpm \
     && chown -R www-data:www-data /var/lib/php-sessions /var/lib/omeka /var/tmp/omeka \
     && chown www-data:www-data /run/omeka /run/php-fpm \
@@ -381,6 +458,9 @@ php -r '
     }
 '
 IMAGEMAGICK
+
+COPY --from=omeka-code --chown=www-data:www-data ${OMEKA_ROOT}/ ${OMEKA_ROOT}/
+
 USER www-data
 
 COPY --chown=www-data:www-data _docker/vocabularies/ /usr/local/share/omeka-vocabs/
@@ -392,7 +472,7 @@ ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["php-fpm"]
 
 # nginx serves the exact static assets baked into the PHP image. Keeping both
-# targets in one Dockerfile, built from the one runtime code layer, guarantees
+# targets in one Dockerfile, built from the one omeka-code stage, guarantees
 # core/module/theme assets change together while media remains a separately
 # mounted read-only volume.
 #
@@ -411,7 +491,7 @@ CMD ["php-fpm"]
 # volume is mounted there, so these trees ARE what nginx serves. Symlinks are
 # dereferenced so a link into a path the web image does not carry still works.
 # Root-owned and world-readable: nginx workers only ever read.
-FROM runtime AS web-root
+FROM omeka-code AS web-root
 USER root
 RUN <<'WEBROOT'
 set -euo pipefail
@@ -445,8 +525,33 @@ WEBROOT
 
 FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce AS web
 
-# Pick up Alpine security fixes published after the base image was built (the
-# runtime stage does the same with apt-get upgrade).
-RUN apk upgrade --no-cache
+# Alpine security fixes published after the base image was built, repeated
+# when this value changes (see the php-os stage).
+ARG OS_PACKAGE_REFRESH=stable
+RUN echo "OS packages as of: ${OS_PACKAGE_REFRESH}" \
+    && apk upgrade --no-cache
 
 COPY --from=web-root --chown=0:0 /opt/web-root/ /var/www/html/
+
+# The site's configuration, which the nginx image renders at every start.
+# docker-compose.yml mounts the checkout's copies over these, so an edit there
+# needs no rebuild; without a checkout (another orchestrator, a plain
+# `docker run`) the image still serves Omeka, with the same defaults.
+# The directories come first: COPY would create them with the files' mode, and
+# nginx's root, which has no DAC_OVERRIDE, could not enter them.
+RUN mkdir -p /etc/nginx/templates/snippets
+COPY --chmod=0644 nginx.conf /etc/nginx/templates/default.conf.template
+COPY --chmod=0644 nginx-http-settings.conf /etc/nginx/templates/00-http-settings.conf.template
+COPY --chmod=0644 nginx-security-headers.conf /etc/nginx/templates/snippets/security-headers.conf.template
+# Compose sets all of these. CI checks that the two lists agree.
+ENV SERVER_NAME=_ \
+    FRAME_ANCESTORS="'self'" \
+    NGINX_TRUSTED_PROXY_CIDR=172.16.0.0/12 \
+    NGINX_HSTS_MAX_AGE=0 \
+    NGINX_API_RATE_LIMIT=off \
+    NGINX_API_RATE=10r/s \
+    NGINX_LOGIN_RATE=5r/m \
+    NGINX_LOGIN_BURST=3 \
+    UPLOAD_MAX_SIZE=100M \
+    PAGE_CACHE_SECONDS=0 \
+    NGINX_ENVSUBST_FILTER="^(SERVER_NAME|FRAME_ANCESTORS|NGINX_TRUSTED_PROXY_CIDR|NGINX_HSTS_MAX_AGE|NGINX_API_RATE_LIMIT|NGINX_API_RATE|NGINX_LOGIN_RATE|NGINX_LOGIN_BURST|UPLOAD_MAX_SIZE|PAGE_CACHE_SECONDS)\$"

@@ -39,7 +39,11 @@
 #                  entry points answer 502 and nginx still starts; with a
 #                  stand-in PHP-FPM only index.php, matomo.php and piwik.php
 #                  run, always the image's own copy, with the visitor's
-#                  address as REMOTE_ADDR and proxy headers blanked.
+#                  address as REMOTE_ADDR and proxy headers blanked. The same
+#                  stand-in answers for Omeka to test the page cache: off by
+#                  default; with PAGE_CACHE_SECONDS only a page php allowed is
+#                  reused, for as long as php said, and never for a request
+#                  with a cookie, a key, a range or another format in mind.
 #   amira-chat     with the model machine unreachable, /chat/ answers 502 and
 #                  nginx still starts; with a stand-in it proxies over verified
 #                  TLS with the path unchanged, the token and the visitor's
@@ -48,7 +52,7 @@
 #                  gets 429 while the site still answers; a machine presenting another
 #                  certificate for the same name gets nothing.
 #
-# No stack is started: three nginx containers, plus the stand-in for amira, on a
+# No stack is started: a few nginx containers, plus the stand-ins, on a
 # throwaway network, all removed on exit. The Omeka, MCP and SPARQL upstreams
 # are absent on purpose, which is also what proves nginx boots without them.
 #
@@ -82,12 +86,13 @@ network="nginx-check-${suffix}"
 web="nginx-check-web-${suffix}"
 web_hsts="nginx-check-web-hsts-${suffix}"
 web_api="nginx-check-web-api-${suffix}"
+web_cache="nginx-check-web-cache-${suffix}"
 stub="nginx-check-stub-${suffix}"
 workdir="$(mktemp -d)"
 failures=0
 
 cleanup() {
-    docker rm -fv "$web" "$web_hsts" "$web_api" "$stub" >/dev/null 2>&1 || true
+    docker rm -fv "$web" "$web_hsts" "$web_api" "$web_cache" "$stub" >/dev/null 2>&1 || true
     docker network rm "$network" >/dev/null 2>&1 || true
     rm -rf -- "$workdir"
 }
@@ -157,7 +162,8 @@ env = dict(env.items() if isinstance(env, dict) else (str(e).partition("=")[::2]
 # ${NAME} as an unknown variable (or an invalid rate) and refuses to start.
 # Supply each one (at its Compose default) if this Compose file does not pass
 # it yet, loudly, so the check still exercises the templates.
-defaults = {"NGINX_HSTS_MAX_AGE": "0", "NGINX_API_RATE_LIMIT": "off", "NGINX_API_RATE": "10r/s"}
+defaults = {"NGINX_HSTS_MAX_AGE": "0", "NGINX_API_RATE_LIMIT": "off", "NGINX_API_RATE": "10r/s",
+            "PAGE_CACHE_SECONDS": "0"}
 filt = env.get("NGINX_ENVSUBST_FILTER", "")
 for name, default in defaults.items():
     if name not in env:
@@ -770,6 +776,80 @@ if [[ "$variant" == "analytics" ]]; then
     grep -qF 'REMOTE_ADDR=[127.0.0.1] HTTPS=[]' <<< "$response" \
         && echo "    ok  X-Forwarded-For from an untrusted client ignored" \
         || fail "untrusted X-Forwarded-For believed: $response"
+
+    echo "==> Page cache"
+    # Omeka's index.php here answers with a number that is new on every run, so
+    # a repeated number is a reused page. The query string says which headers
+    # it sends: ?allow=N is what AnonymousVisitors.php does with a public page.
+    mkdir -p "$workdir/omeka-code"
+    printf '%s\n' '<?php' \
+        'header("Content-Type: text/html");' \
+        'header("Cache-Control: " . ($_GET["cc"] ?? "no-store, no-cache, must-revalidate"));' \
+        'if (isset($_GET["allow"])) { header("X-Accel-Expires: " . $_GET["allow"]); }' \
+        'if (isset($_GET["cookie"])) { header("Set-Cookie: probe=1"); }' \
+        'if (isset($_GET["to"])) { header("Location: /elsewhere", true, 302); }' \
+        'echo "<html><head></head><body>run=", hrtime(true), " since=", $_SERVER["HTTP_IF_MODIFIED_SINCE"] ?? "", "</body></html>";' \
+        > "$workdir/omeka-code/index.php"
+    chmod -R a+rX "$workdir/omeka-code"
+    docker rm -fv "$stub" >/dev/null
+    docker run -d --name "$stub" --network "$network" --network-alias matomo --network-alias php \
+        --entrypoint php-fpm -v "$workdir/omeka-code:/var/www/html:ro" "$matomo_image" >/dev/null
+    docker run -d --name "$web_cache" --network "$network" "${run_args[@]}" \
+        -e PAGE_CACHE_SECONDS=60 "$image" >/dev/null
+    wait_ready "$web_cache"
+    sleep 11 # the first nginx remembers the old stand-in's address for 10 s
+    # page <container> <path> [curl args...]: "<X-Page-Cache> <run number>"
+    page() {
+        local container="$1" path="$2" response
+        shift 2
+        response="$(docker exec "$container" curl -gsS -D - "$@" "http://127.0.0.1$path" | tr -d '\r' || true)"
+        echo "$(sed -nE 's/^X-Page-Cache: //Ip' <<< "$response") $(grep -oE 'run=[0-9]+' <<< "$response" || echo no-answer)"
+    }
+    # reused <yes|no> <label> <container> <path> [curl args...]: the path is
+    # requested as a plain visitor would, then again with the arguments.
+    reused() {
+        local expected="$1" label="$2" container="$3" path="$4" first second verdict=no
+        shift 4
+        first="$(page "$container" "$path")"
+        second="$(page "$container" "$path" "$@")"
+        [[ "${first#* }" != "${second#* }" ]] || verdict=yes
+        if [[ "$verdict" == "$expected" && "$first$second" != *no-answer* ]]; then
+            echo "    ok  $label"
+        else
+            fail "$label: got '$first' then '$second', expected reuse: $expected"
+        fi
+    }
+    reused no "off by default, even for a page php allows" "$web" "/s/a/off?allow=60"
+    [[ "$(page "$web" "/s/a/off?allow=60")" == " run="* ]] || fail "X-Page-Cache sent although the cache is off"
+    reused yes "a page php allows is reused" "$web_cache" "/s/a/page?allow=60"
+    [[ "$(page "$web_cache" "/s/a/page?allow=60")" == "HIT "* ]] || fail "a reused page does not say X-Page-Cache: HIT"
+    reused yes "so is a redirect" "$web_cache" "/s/a/redirect?allow=60&to"
+    reused yes "a client that sends no Accept header" "$web_cache" "/s/a/page?allow=60" -H 'Accept:'
+    reused no "a page php did not allow" "$web_cache" "/s/a/plain"
+    reused no "not even one marked public for a day" "$web_cache" "/s/a/public?cc=public,%20max-age=86400"
+    reused no "a page that sets a cookie" "$web_cache" "/s/a/cookie?allow=60&cookie"
+    reused no "a visitor with a cookie" "$web_cache" "/s/a/v1?allow=60" -b probe=1
+    reused no "an Authorization header" "$web_cache" "/s/a/v2?allow=60" -H 'Authorization: Bearer x'
+    reused no "a range" "$web_cache" "/s/a/v3?allow=60" -r 0-3000
+    reused no "a script's request" "$web_cache" "/s/a/v4?allow=60" -H 'X-Requested-With: XMLHttpRequest'
+    reused no "linked data" "$web_cache" "/s/a/v5?allow=60" -H 'Accept: application/ld+json'
+    reused no "a browser, from what curl got" "$web_cache" "/s/a/v6?allow=60" -H 'Accept: text/html,application/xhtml+xml'
+    reused no "another host name" "$web_cache" "/s/a/v7?allow=60" -H 'Host: other.example.org'
+    reused no "a POST" "$web_cache" "/s/a/v8?allow=60" -d x=1
+    # What a tracker overlay adds is added to the copy as well.
+    page_body="$(docker exec "$web_cache" curl -gsS "http://127.0.0.1/s/a/page?allow=60" || true)"
+    grep -qF '_paq' <<< "$page_body" && echo "    ok  a reused page still carries the tracker" \
+        || fail "reused page without the tracker: $page_body"
+    first="$(page "$web_cache" "/s/a/short?allow=1")"
+    sleep 2.1
+    second="$(page "$web_cache" "/s/a/short?allow=1")"
+    [[ "$first" == "MISS run="* && "$second" == "EXPIRED run="* && "${first#* }" != "${second#* }" ]] \
+        && echo "    ok  built again once its time is up" || fail "expiry: got '$first' then '$second'"
+    # Off, and for visitors who skip the cache, conditional requests reach php.
+    for container in "$web" "$web_cache"; do
+        response="$(docker exec "$container" curl -gsS -b probe=1 -H 'If-Modified-Since: probe-date' "http://127.0.0.1/s/a/since" || true)"
+        grep -qF 'since=probe-date' <<< "$response" || fail "If-Modified-Since did not reach php: $response"
+    done
 fi
 
 if (( failures > 0 )); then

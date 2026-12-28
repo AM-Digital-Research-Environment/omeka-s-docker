@@ -340,6 +340,7 @@ for name in (
     "NGINX_LOGIN_RATE",
     "NGINX_LOGIN_BURST",
     "UPLOAD_MAX_SIZE",
+    "PAGE_CACHE_SECONDS",
 ):
     require(name in web_env, f"web must pass {name} through")
     require(
@@ -383,7 +384,8 @@ for name, directory, repository in (
     base = [
         line.split()[1]
         for line in (Path(context) / "Dockerfile").read_text().splitlines()
-        if line.startswith("FROM ")
+        # "scratch": the final stage, which holds the result as one layer.
+        if line.startswith("FROM ") and line != "FROM scratch"
     ]
     require(
         len(base) == 1
@@ -391,6 +393,20 @@ for name, directory, repository in (
         and "@sha256:" in base[0]
         and ":latest" not in base[0],
         f"{name} base image must be a digest-pinned {repository} release",
+    )
+
+# scripts/rebuild-code.sh applies OS updates by changing this argument: a local
+# build that does not take it would keep the packages of its first build.
+for name, service in services.items():
+    build = service.get("build") or {}
+    context = str(build.get("context", ""))
+    if not context or context.startswith(("https://", "git@")):
+        continue
+    dockerfile = Path(context) / build.get("dockerfile", "Dockerfile")
+    require(
+        "OS_PACKAGE_REFRESH" in (build.get("args") or {})
+        and re.search(r"^ARG OS_PACKAGE_REFRESH=", dockerfile.read_text(), re.MULTILINE) is not None,
+        f"{name}'s image build must take OS_PACKAGE_REFRESH",
     )
 
 # Omeka code is immutable image content in both application containers. The
@@ -568,12 +584,22 @@ require(
     web_env.get("UPLOAD_MAX_SIZE") == (php_env_all.get("UPLOAD_MAX_SIZE") or "100M"),
     "nginx and php must get the same UPLOAD_MAX_SIZE",
 )
+# php decides which pages may be reused and nginx reuses them: with only one of
+# them told, the cache does nothing. Off unless an operator turns it on.
+require(
+    web_env.get("PAGE_CACHE_SECONDS") == php_env_all.get("PAGE_CACHE_SECONDS") == os.environ.get("PAGE_CACHE_SECONDS", "0"),
+    "nginx and php must get the same PAGE_CACHE_SECONDS, 0 by default",
+)
 require(
     "localhost/application/asset/" in str(services["web"]["healthcheck"].get("test")),
-    "the web healthcheck must fetch a static file: a page view stores a session row",
+    "the web healthcheck must fetch a static file, not have php build a page",
 )
 for name in ("db", *(("matomo-db",) if is_analytics else ())):
     require("--mysqlx=OFF" in str(services[name].get("command")), f"{name} must keep the X Protocol port closed")
+    require(
+        "--performance-schema=OFF" in str(services[name].get("command")),
+        f"{name} must leave the performance schema (about 240 MB) off by default",
+    )
     require(services[name].get("stop_grace_period") == "1m0s", f"{name} needs time to shut down cleanly")
     require(
         "PASSWORD" not in str(services[name]["healthcheck"].get("test")),
@@ -949,7 +975,7 @@ CHAT_FILES = ("/etc/nginx/amira-chat/proxy.conf", "/etc/nginx/amira-chat/ca.pem"
 ENVSUBST_NAMES = (
     "SERVER_NAME", "FRAME_ANCESTORS", "NGINX_TRUSTED_PROXY_CIDR", "NGINX_HSTS_MAX_AGE",
     "NGINX_API_RATE_LIMIT", "NGINX_API_RATE", "NGINX_LOGIN_RATE", "NGINX_LOGIN_BURST",
-    "UPLOAD_MAX_SIZE", "MATOMO_SITE_ID",
+    "UPLOAD_MAX_SIZE", "PAGE_CACHE_SECONDS", "MATOMO_SITE_ID",
 )
 
 

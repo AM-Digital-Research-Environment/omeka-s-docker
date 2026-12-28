@@ -5,10 +5,19 @@
 # In .env, with the release you checked out (`git describe --tags`):
 #
 #   COMPOSE_FILE=docker-compose.yml:compose.images.yml
-#   OMEKA_IMAGE_TAG=v2.15.0
+#   OMEKA_IMAGE_TAG=v2.16.0
 #
 # then `docker compose up -d`. To update: check out the new release, set its tag
 # here, and run `bash scripts/rebuild-code.sh`, which pulls instead of building.
+#
+# The images of the latest release are rebuilt every week with the security
+# updates of their operating systems, under the same tag: run
+# `bash scripts/rebuild-code.sh` once a month to get them. Each build also keeps a
+# tag of its own (v2.16.0-20270105), for a site that must not change by itself.
+#
+# They work without this repository too: the web image carries its nginx
+# configuration, with the settings of docker-compose.yml as environment
+# variables. Backups and updates are then yours to arrange.
 #
 # The images hold the default modules and themes only. Your own are installed
 # from the admin panel as usual (they live on volumes), but everything marked

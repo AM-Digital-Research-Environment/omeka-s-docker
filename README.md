@@ -51,16 +51,18 @@ git clone https://github.com/AM-Digital-Research-Environment/omeka-s-docker.git 
 cd my-omeka-site
 
 cp .env.example .env
-nano .env          # set MYSQL_PASSWORD — the only required setting
+openssl rand -hex 24   # a good password
+nano .env              # paste it after MYSQL_PASSWORD= — the only required setting
 
 docker compose up -d --build
 docker compose logs -f php    # watch it install; Ctrl-C stops watching
 ```
 
 The first build takes several minutes. When `docker compose ps` shows everything
-as "healthy", visit `http://localhost` (or your server's address). If port 80
-is already taken on your machine, set `NGINX_PORT=8080` in `.env` and visit
-`http://localhost:8080` instead.
+as "healthy", visit `http://localhost` on the same machine. Nobody else can
+reach the site yet: that is a setting, and [Going public](#going-public) shows
+the safe way. If port 80 is already taken on your machine, set `NGINX_PORT=8080`
+in `.env` and visit `http://localhost:8080` instead.
 
 If you set `OMEKA_ADMIN_EMAIL`, `OMEKA_ADMIN_USERNAME`, and
 `OMEKA_ADMIN_PASSWORD` in `.env`, your admin account already exists — just log
@@ -194,23 +196,23 @@ The script backs up first, records the new version in `.env`, and rebuilds. If
 the build fails it puts your old `.env` back and leaves the running site alone.
 You then confirm Omeka's database upgrade in the admin interface.
 
-**PHP, nginx, MySQL**:
+**Everything underneath** — PHP, the web server, the database, and search, HTTPS
+or statistics if you use them:
 
 ```bash
 bash scripts/backup.sh
-docker compose build --pull db         # newer MySQL (built from _docker/mysql)
-docker compose up -d --no-deps db      # short database restart
-bash scripts/rebuild-code.sh --pull    # newer PHP and web server images
+bash scripts/rebuild-code.sh --all
 ```
 
-`db`, `typesense` and `caddy` are built locally, so `docker compose pull` never
-updates them. With the `search` profile on, build and restart `typesense` the
-same way; with `compose.tls.yml`, `caddy` too.
+This rebuilds every image your site uses with the current security updates of
+its operating system. The database restarts, so the site is away for about a
+minute. Do it once a month, and after each `git pull`. `docker compose pull` does
+not do this: the images are built on your server.
 
 **Knowing when to update**: the repository watches this for you.
 
-- **Dependabot** opens weekly pull requests for newer image tags (PHP, nginx,
-  MySQL, Typesense, Oxigraph, Caddy) and GitHub Actions.
+- **Dependabot** opens one weekly pull request for newer images (PHP, nginx,
+  MySQL, Typesense, Oxigraph, Caddy, Matomo) and one for GitHub Actions.
 - **Security** ([security.yml](.github/workflows/security.yml)) scans every
   image the stacks run with Trivy, on each push and pull request and weekly.
   It covers OS packages and the PHP libraries bundled in Omeka and its modules,
@@ -240,7 +242,7 @@ bash scripts/restore.sh backups/20260330-120000   # restore, here or on a new se
 ```
 
 On a public site, also schedule `bash scripts/maintenance.sh` daily: it clears
-the sessions crawlers leave in the database and rotates Omeka's log.
+old visitor sessions from the database and rotates Omeka's log.
 
 The site stays up during a backup. Every backup is a **full** copy, so give
 `--keep` a number in your scheduled backup rather than deleting old directories

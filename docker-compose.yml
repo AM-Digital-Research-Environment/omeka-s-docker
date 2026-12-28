@@ -22,6 +22,9 @@ services:
         EXTRA_THEMES: ${EXTRA_THEMES:-}
         ENABLE_IIIF: ${ENABLE_IIIF:-false}
         OMEKA_ASSET_REFRESH: ${OMEKA_ASSET_REFRESH:-stable}
+        # Every image built here takes this one. A new value applies the
+        # current OS updates; scripts/rebuild-code.sh sets it to the date.
+        OS_PACKAGE_REFRESH: ${OS_PACKAGE_REFRESH:-stable}
     ports:
       # NGINX_BIND controls the interface: the 127.0.0.1 default keeps nginx
       # reachable only through a reverse proxy on the host; set
@@ -89,7 +92,10 @@ services:
       - NGINX_LOGIN_BURST=${NGINX_LOGIN_BURST:-3}
       # Largest upload (whole form submission). php reads the same variable.
       - UPLOAD_MAX_SIZE=${UPLOAD_MAX_SIZE:-100M}
-      - NGINX_ENVSUBST_FILTER=^(SERVER_NAME|FRAME_ANCESTORS|NGINX_TRUSTED_PROXY_CIDR|NGINX_HSTS_MAX_AGE|NGINX_API_RATE_LIMIT|NGINX_API_RATE|NGINX_LOGIN_RATE|NGINX_LOGIN_BURST|UPLOAD_MAX_SIZE)$$
+      # Seconds nginx may reuse a public page for visitors without a cookie.
+      # php reads the same variable; 0 turns the page cache off.
+      - PAGE_CACHE_SECONDS=${PAGE_CACHE_SECONDS:-0}
+      - NGINX_ENVSUBST_FILTER=^(SERVER_NAME|FRAME_ANCESTORS|NGINX_TRUSTED_PROXY_CIDR|NGINX_HSTS_MAX_AGE|NGINX_API_RATE_LIMIT|NGINX_API_RATE|NGINX_LOGIN_RATE|NGINX_LOGIN_BURST|UPLOAD_MAX_SIZE|PAGE_CACHE_SECONDS)$$
     depends_on:
       php:
         condition: service_healthy
@@ -129,9 +135,8 @@ services:
           cpus: '0.05'
           memory: 64M
     healthcheck:
-      # A static file, not a page: every anonymous page view stores a session
-      # row in the database, which made this probe write 2,880 of them a day.
-      # PHP has its own healthcheck.
+      # A static file, not a page: this runs 2,880 times a day, and PHP has a
+      # healthcheck of its own.
       test: ["CMD-SHELL", "curl -sfo /dev/null http://localhost/application/asset/css/style.css || exit 1"]
       interval: 30s
       timeout: 10s
@@ -158,6 +163,7 @@ services:
         EXTRA_THEMES: ${EXTRA_THEMES:-}
         ENABLE_IIIF: ${ENABLE_IIIF:-false}
         OMEKA_ASSET_REFRESH: ${OMEKA_ASSET_REFRESH:-stable}
+        OS_PACKAGE_REFRESH: ${OS_PACKAGE_REFRESH:-stable}
     volumes:
       - omeka_media:/var/www/html/files:rw
       - omeka_logs:/var/www/html/logs:rw
@@ -225,6 +231,11 @@ services:
       OMEKA_SESSION_COOKIE_SAMESITE: ${OMEKA_SESSION_COOKIE_SAMESITE:-Lax}
       # Seconds an idle session is kept; empty means Omeka's own 14 days.
       OMEKA_SESSION_LIFETIME: ${OMEKA_SESSION_LIFETIME:-}
+      # A visitor with nothing to remember gets no session row and no cookie.
+      # true restores Omeka's own behaviour: one of each for every visit.
+      OMEKA_SAVE_EMPTY_SESSIONS: ${OMEKA_SAVE_EMPTY_SESSIONS:-}
+      # Page cache for those visitors; nginx gets the same variable.
+      PAGE_CACHE_SECONDS: ${PAGE_CACHE_SECONDS:-0}
       # Largest upload; nginx gets the same variable. Empty leaves uploads.ini
       # (100M) in charge.
       UPLOAD_MAX_SIZE: ${UPLOAD_MAX_SIZE:-}
@@ -310,12 +321,16 @@ services:
     # _docker/mysql/Dockerfile.
     build:
       context: _docker/mysql
+      args:
+        OS_PACKAGE_REFRESH: ${OS_PACKAGE_REFRESH:-stable}
     # MySQL tuning parameters — see docs/DB_TUNING.md for explanations
     # --skip-log-bin: a single server with no replica, backed up with
     # mysqldump, has no use for binary logs, which otherwise pile up on the
     # data volume (4.9 GB on the reference host). DB_TUNING.md shows how to
     # turn them back on for point-in-time recovery.
     # --mysqlx=OFF: nothing here speaks the X Protocol, so its port stays shut.
+    # --performance-schema=OFF: about 240 MB of memory for statistics nothing
+    # here reads. DB_PERFORMANCE_SCHEMA=ON brings them back.
     command: >-
       --innodb-buffer-pool-size=${DB_BUFFER_POOL:-512M}
       --innodb-log-buffer-size=32M
@@ -334,6 +349,7 @@ services:
       --thread-cache-size=8
       --skip-log-bin
       --mysqlx=OFF
+      --performance-schema=${DB_PERFORMANCE_SCHEMA:-OFF}
     volumes:
       - mysql_data:/var/lib/mysql:rw
     environment:
@@ -412,6 +428,8 @@ services:
     # release and its digest live in _docker/typesense/Dockerfile.
     build:
       context: _docker/typesense
+      args:
+        OS_PACKAGE_REFRESH: ${OS_PACKAGE_REFRESH:-stable}
     profiles:
       - search
     command:

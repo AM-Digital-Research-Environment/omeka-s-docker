@@ -14,5 +14,13 @@ case "${MYSQL_PASSWORD:-}" in
             echo "ERROR: You must set MYSQL_PASSWORD in .env." >&2
             exit 1
         fi ;;
+    # What .env.example held up to v2.15.1, published with it. A new site must
+    # not start with it; one that already did keeps working.
+    your_secure_mysql_password_here)
+        if [ ! -d /var/lib/mysql/mysql ]; then
+            echo "ERROR: MYSQL_PASSWORD in .env is still the published sample. Set your own, for example the output of: openssl rand -hex 24" >&2
+            exit 1
+        fi
+        echo "WARNING: MYSQL_PASSWORD is the published sample. To change it, see docs/CONFIGURATION.md#changing-the-database-password." >&2 ;;
 esac
 exec docker-entrypoint.sh "$@"

@@ -242,6 +242,8 @@ services:
   sparql:
     build:
       context: deploy/amira/sparql
+      args:
+        OS_PACKAGE_REFRESH: ${OS_PACKAGE_REFRESH:-stable}
     profiles:
       - sparql
     # No network at all, not even a private one. Oxigraph executes SPARQL

@@ -119,7 +119,10 @@ if [[ "$KEEP" != 0 && "$DEFAULT_LAYOUT" != true ]]; then
     echo "       to prune alongside an explicit backup directory." >&2
     exit 2
 fi
-HELPER_IMAGE="alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
+# tar and file checks run in a throwaway Alpine container. The pinned release is
+# the Dockerfile's, so that Dependabot's update there covers this one as well.
+HELPER_IMAGE="$(sed -nE 's/^FROM (alpine:[^[:space:]]+@sha256:[0-9a-f]{64}) AS toolfetcher$/\1/p' "$PROJECT_DIR/Dockerfile")"
+[[ -n "$HELPER_IMAGE" ]] || { echo "ERROR: no pinned 'FROM alpine:... AS toolfetcher' line in $PROJECT_DIR/Dockerfile." >&2; exit 1; }
 # Prefix for each shell run in the db container. The database password is
 # read there, from the container's own configuration: MYSQL_PASSWORD_FILE
 # when compose.secrets.yml is active, MYSQL_PASSWORD otherwise. It never

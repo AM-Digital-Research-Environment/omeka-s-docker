@@ -23,7 +23,10 @@
 # ./console core:update). Pinned by digest; Dependabot watches this directory.
 FROM matomo:6.0.1-fpm-alpine@sha256:017328b1f93810aefdfefe0b65eac51a9fe5af4edf9cfdca84df31017b7d8137 AS matomo
 
-RUN apk upgrade --no-cache \
+# A new value repeats the OS update below; scripts/rebuild-code.sh passes the date.
+ARG OS_PACKAGE_REFRESH=stable
+RUN echo "OS packages as of: ${OS_PACKAGE_REFRESH}" \
+    && apk upgrade --no-cache \
     # The mount points of the two volumes, owned by www-data so that Docker
     # gives a new, empty named volume the same owner.
     && install -d -o www-data -g www-data -m 0750 /var/lib/matomo \

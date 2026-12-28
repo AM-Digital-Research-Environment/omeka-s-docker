@@ -30,6 +30,7 @@ The `db` service in `docker-compose.yml` passes InnoDB and server parameters via
 | `thread-cache-size` | 8 | Number of threads to keep cached for reuse. Avoids thread creation overhead for the relatively steady connection pattern from PHP-FPM. |
 | `skip-log-bin` | — | Turns binary logging off. Binary logs serve replication and point-in-time recovery; a single server backed up with `mysqldump` uses neither, and MySQL's default (on, kept 30 days) had grown to 4.9 GB on the reference deployment. See *Binary logs* below to turn them back on. |
 | `mysqlx` | OFF | The X Protocol listener (port 33060). Omeka does not use it. |
+| `performance-schema` | OFF (`DB_PERFORMANCE_SCHEMA`) | MySQL's built-in statistics about queries, waits and memory. Nothing here reads them, and they took about 240 MB (418 against 176 MB for the same empty database). `SHOW PROCESSLIST`, `EXPLAIN` and the slow query log work without them; the `sys` views and most monitoring tools do not. To look into a slow site, set `DB_PERFORMANCE_SCHEMA=ON` in `.env`, run `docker compose up -d db`, and take it out again afterwards. |
 
 ## Binary logs
 

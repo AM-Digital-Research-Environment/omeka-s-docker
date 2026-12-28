@@ -19,24 +19,35 @@
 
 version: 2
 updates:
-  # Monitor the Dockerfile's images: alpine (toolfetcher), php-fpm (runtime),
-  # nginx (web target), plus the php-extension-installer and composer tool
-  # stages. Those two are declared as named `FROM ... AS` stages specifically so
-  # this ecosystem sees them — Dependabot reads `FROM` lines only, so an image
-  # named inline in `COPY --from=` or `RUN --mount=from=` gets no updates. Keep
-  # them as stages.
+  # Every image the stacks are built from, one directory per Dockerfile: alpine
+  # (toolfetcher, also the helper of backup.sh and restore.sh), php-fpm and nginx
+  # plus the php-extension-installer and composer tool stages in the root one;
+  # MySQL, Typesense, Caddy and Matomo under _docker/; the AMIRA SPARQL endpoint
+  # (oxigraph, debian slim). A new Dockerfile needs a line here.
   #
-  # Not covered anywhere, by design or by limitation:
-  #   - the alpine HELPER_IMAGE pinned in scripts/backup.sh and
-  #     scripts/restore.sh (plain shell, no ecosystem). CI asserts it matches
-  #     the Dockerfile's alpine pin so the three cannot drift.
-  #   - amira-mcp, pinned inside a build-context git URL; the weekly
-  #     .github/workflows/amira-mcp-release.yml opens a tracking issue instead.
+  # Tool images are declared as named `FROM ... AS` stages specifically so this
+  # ecosystem sees them: Dependabot reads `FROM` lines only, so an image named
+  # inline in `COPY --from=` or `RUN --mount=from=` gets no updates. Keep them
+  # as stages.
+  #
+  # Not covered: amira-mcp, pinned inside a build-context git URL; the weekly
+  # .github/workflows/amira-mcp-release.yml opens a tracking issue instead.
   - package-ecosystem: "docker"
-    directory: "/"
+    directories:
+      - "/"
+      - "/_docker/mysql"
+      - "/_docker/typesense"
+      - "/_docker/caddy"
+      - "/_docker/analytics"
+      - "/deploy/amira/sparql"
     schedule:
       interval: "weekly"
       day: "monday"
+    # One pull request for all of them: they are tested together, and AMIRA
+    # rebuilds them together (scripts/rebuild-code.sh --all).
+    groups:
+      images:
+        patterns: ["*"]
     commit-message:
       prefix: "docker"
     labels:
@@ -49,150 +60,47 @@ updates:
     # yanked publish is usually caught first. Security updates ignore this.
     cooldown:
       default-days: 7
-    # Stay on the nginx stable line. nginx ships two concurrent branches and
-    # encodes them in the minor: even = stable (1.30, 1.32...), odd = mainline
-    # (1.31, 1.33...). `1.31.3-alpine` IS the `mainline-alpine` tag, so any
-    # minor bump silently switches release tracks. Blocking minor + major keeps
-    # 1.30.x patches flowing and makes the (roughly annual) move to the next
-    # stable line a deliberate change:
-    #   docker pull nginx:stable-alpine && docker inspect \
-    #     --format '{{index .RepoDigests 0}}' nginx:stable-alpine
-    # Dependabot security updates are unaffected by version-update ignores.
-    #
-    # Same for php-fpm: 8.5.x patches flow, a new PHP minor is a deliberate
-    # move. A x.y.0 runtime routinely breaks the PECL build (PHP 8.6.0 changed
-    # php_verror()'s signature and APCu 5.1.28 no longer compiles, PR #75), and
-    # Omeka S core plus the AMIRA modules need checking against it first. Before
-    # bumping: raise the apcu pin in the Dockerfile to a release that supports
-    # the new minor, then run the smoke tests.
+    # What stays a deliberate change. Dependabot security updates are unaffected
+    # by version-update ignores.
     ignore:
+      # Stay on the nginx stable line. nginx ships two concurrent branches and
+      # encodes them in the minor: even = stable (1.30, 1.32...), odd = mainline
+      # (1.31, 1.33...). `1.31.3-alpine` IS the `mainline-alpine` tag, so any
+      # minor bump silently switches release tracks. Blocking minor + major
+      # keeps 1.30.x patches flowing and makes the (roughly annual) move to the
+      # next stable line a deliberate change:
+      #   docker pull nginx:stable-alpine && docker inspect \
+      #     --format '{{index .RepoDigests 0}}' nginx:stable-alpine
       - dependency-name: "nginx"
         update-types:
           - "version-update:semver-minor"
           - "version-update:semver-major"
+      # Same for php-fpm: 8.5.x patches flow, a new PHP minor is a deliberate
+      # move. A x.y.0 runtime routinely breaks the PECL build (PHP 8.6.0 changed
+      # php_verror()'s signature and APCu 5.1.28 no longer compiles, PR #75), and
+      # Omeka S core plus the AMIRA modules need checking against it first.
+      # Before bumping: raise the apcu pin in the Dockerfile to a release that
+      # supports the new minor, then run the smoke tests.
       - dependency-name: "php"
         update-types:
           - "version-update:semver-minor"
           - "version-update:semver-major"
-
-  # The AMIRA SPARQL endpoint's image (oxigraph, debian slim), built from its
-  # own Dockerfile and so outside the directory above.
-  - package-ecosystem: "docker"
-    directory: "/deploy/amira/sparql"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    commit-message:
-      prefix: "docker"
-    labels:
-      - "dependencies"
-      - "docker"
-    open-pull-requests-limit: 5
-    assignees:
-      - "fmadore"
-    # Let a release age a week before proposing it, so a compromised or
-    # yanked publish is usually caught first. Security updates ignore this.
-    cooldown:
-      default-days: 7
-
-  # The Typesense image (upstream release + Ubuntu security updates), built
-  # from its own Dockerfile.
-  - package-ecosystem: "docker"
-    directory: "/_docker/typesense"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    commit-message:
-      prefix: "docker"
-    labels:
-      - "dependencies"
-      - "docker"
-    open-pull-requests-limit: 5
-    assignees:
-      - "fmadore"
-    # Let a release age a week before proposing it, so a compromised or
-    # yanked publish is usually caught first. Security updates ignore this.
-    cooldown:
-      default-days: 7
-
-  # The MySQL image (upstream release minus gosu and MySQL Shell), built from
-  # its own Dockerfile.
-  - package-ecosystem: "docker"
-    directory: "/_docker/mysql"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    commit-message:
-      prefix: "docker"
-    labels:
-      - "dependencies"
-      - "docker"
-    open-pull-requests-limit: 5
-    assignees:
-      - "fmadore"
-    # Let a release age a week before proposing it, so a compromised or
-    # yanked publish is usually caught first. Security updates ignore this.
-    cooldown:
-      default-days: 7
-    # MySQL ships two concurrent lines: 9.x LTS (the `lts` tag) and the
-    # calendar-versioned Innovation line (26.x = `innovation` = `latest`).
-    # Dependabot only sees that 26 > 9, so a major bump jumps release tracks
-    # rather than moving the version forward. This deployment follows LTS, so
-    # block majors — 9.7.x patches and 9.x minors still flow, and adopting a
-    # future LTS stays a deliberate change.
-    ignore:
+      # MySQL ships two concurrent lines: 9.x LTS (the `lts` tag) and the
+      # calendar-versioned Innovation line (26.x = `innovation` = `latest`).
+      # Dependabot only sees that 26 > 9, so a major bump jumps release tracks
+      # rather than moving the version forward. This deployment follows LTS, so
+      # block majors — 9.7.x patches and 9.x minors still flow, and adopting a
+      # future LTS stays a deliberate change.
       - dependency-name: "mysql"
         update-types:
           - "version-update:semver-major"
-
-  # The Caddy image for compose.tls.yml (upstream release + Alpine security
-  # updates), built from its own Dockerfile.
-  - package-ecosystem: "docker"
-    directory: "/_docker/caddy"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    commit-message:
-      prefix: "docker"
-    labels:
-      - "dependencies"
-      - "docker"
-    open-pull-requests-limit: 5
-    assignees:
-      - "fmadore"
-    # Let a release age a week before proposing it, so a compromised or
-    # yanked publish is usually caught first. Security updates ignore this.
-    cooldown:
-      default-days: 7
-    # 2.x minors and patches flow; a Caddy 3 would change the Caddyfile and
-    # defaults compose.tls.yml relies on, so moving to it stays deliberate.
-    ignore:
+      # 2.x minors and patches flow; a Caddy 3 would change the Caddyfile and
+      # defaults compose.tls.yml relies on, so moving to it stays deliberate.
       - dependency-name: "caddy"
         update-types:
           - "version-update:semver-major"
-
-  # Matomo (compose.analytics.yml): the official PHP-FPM image, pinned by
-  # digest. Majors are held back: they can drop PHP versions or plugins and
-  # deserve a read of Matomo's upgrade notes first. Its database is the
-  # _docker/mysql image, tracked above.
-  - package-ecosystem: "docker"
-    directory: "/_docker/analytics"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    commit-message:
-      prefix: "docker"
-    labels:
-      - "dependencies"
-      - "docker"
-    open-pull-requests-limit: 5
-    assignees:
-      - "fmadore"
-    # Let a release age a week before proposing it, so a compromised or
-    # yanked publish is usually caught first. Security updates ignore this.
-    cooldown:
-      default-days: 7
-    ignore:
+      # Matomo majors can drop PHP versions or plugins and deserve a read of
+      # Matomo's upgrade notes first.
       - dependency-name: "matomo"
         update-types:
           - "version-update:semver-major"
@@ -233,6 +141,9 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
+    groups:
+      actions:
+        patterns: ["*"]
     commit-message:
       prefix: "ci"
     labels:

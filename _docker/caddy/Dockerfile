@@ -41,7 +41,11 @@ COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 # The upstream image grants the binary cap_net_bind_service as permitted only
 # (=p, not =ep: an effective bit makes exec fail under cap_drop ALL); COPY
 # drops it, so set it again the same way.
-RUN apk upgrade --no-cache \
+#
+# A new value repeats the OS update below; scripts/rebuild-code.sh passes the date.
+ARG OS_PACKAGE_REFRESH=stable
+RUN echo "OS packages as of: ${OS_PACKAGE_REFRESH}" \
+    && apk upgrade --no-cache \
     && apk add --no-cache --virtual .setcap libcap \
     && setcap cap_net_bind_service=p /usr/bin/caddy \
     && apk del --no-cache .setcap

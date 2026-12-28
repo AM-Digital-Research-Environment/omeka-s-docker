@@ -48,6 +48,8 @@ services:
     # release and its digest live in _docker/caddy/Dockerfile.
     build:
       context: _docker/caddy
+      args:
+        OS_PACKAGE_REFRESH: ${OS_PACKAGE_REFRESH:-stable}
     # Refuse to start with no usable site name: the base stack's "_" catch-all
     # means "any name" to nginx, but Caddy would try to obtain a certificate
     # for a host literally called "_" and keep failing against the CA. Compose

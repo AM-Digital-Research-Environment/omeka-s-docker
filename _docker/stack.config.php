@@ -1,6 +1,6 @@
 <?php
 /**
- * Omeka settings that come from .env (outgoing mail, session lifetime).
+ * Omeka settings that come from .env (outgoing mail, sessions, page cache).
  *
  * Baked into the image as config/stack.config.php and loaded right before
  * config/local.config.php (see the Dockerfile), so it works with any
@@ -17,6 +17,16 @@ return (static function (): array {
     $lifetime = $env('OMEKA_SESSION_LIFETIME');
     if ($lifetime !== '') {
         $config['session']['config']['gc_maxlifetime'] = (int) $lifetime;
+    }
+
+    if ($env('OMEKA_SAVE_EMPTY_SESSIONS') !== 'true') {
+        $listener = 'OmekaStack\\AnonymousVisitors';
+        $pageCacheSeconds = (int) $env('PAGE_CACHE_SECONDS');
+        $config['listeners'][] = $listener;
+        $config['service_manager']['factories'][$listener] = static function () use ($listener, $pageCacheSeconds) {
+            require_once __DIR__ . '/AnonymousVisitors.php';
+            return new $listener($pageCacheSeconds);
+        };
     }
 
     if ($env('OMEKA_MAIL_FROM') !== '') {

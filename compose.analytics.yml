@@ -47,6 +47,8 @@ services:
     # on a site of this size.
     build:
       context: _docker/mysql
+      args:
+        OS_PACKAGE_REFRESH: ${OS_PACKAGE_REFRESH:-stable}
     command: >-
       --innodb-buffer-pool-size=${MATOMO_DB_BUFFER_POOL:-64M}
       --innodb-log-buffer-size=8M
@@ -103,6 +105,8 @@ services:
     build:
       context: _docker/analytics
       target: matomo
+      args:
+        OS_PACKAGE_REFRESH: ${OS_PACKAGE_REFRESH:-stable}
     depends_on:
       matomo-db:
         condition: service_healthy
@@ -181,7 +185,7 @@ services:
       MATOMO_SITE_ID: ${MATOMO_SITE_ID:-1}
       # The base list plus this overlay's variable. Keep the base names in
       # step with docker-compose.yml; CI checks that none is lost.
-      NGINX_ENVSUBST_FILTER: ^(SERVER_NAME|FRAME_ANCESTORS|NGINX_TRUSTED_PROXY_CIDR|NGINX_HSTS_MAX_AGE|NGINX_API_RATE_LIMIT|NGINX_API_RATE|NGINX_LOGIN_RATE|NGINX_LOGIN_BURST|UPLOAD_MAX_SIZE|MATOMO_SITE_ID)$$
+      NGINX_ENVSUBST_FILTER: ^(SERVER_NAME|FRAME_ANCESTORS|NGINX_TRUSTED_PROXY_CIDR|NGINX_HSTS_MAX_AGE|NGINX_API_RATE_LIMIT|NGINX_API_RATE|NGINX_LOGIN_RATE|NGINX_LOGIN_BURST|UPLOAD_MAX_SIZE|PAGE_CACHE_SECONDS|MATOMO_SITE_ID)$$
 
 networks:
   # Matomo's database talks to Matomo and nothing else: no route out.
