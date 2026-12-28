@@ -14,6 +14,6 @@ sign_in() {
 
 # create_site <slug> <item title>: prints the item's ID (see the fixture).
 create_site() {
-    docker compose exec -T php sh -c 'cat > /tmp/create-site.php; php /tmp/create-site.php "$@"; rm /tmp/create-site.php' \
+    docker compose exec -T php sh -ec 'cat > /tmp/create-site.php; php /tmp/create-site.php "$@"; rm /tmp/create-site.php' \
         _ "$1" "$2" < .github/fixtures/create-site.php
 }

@@ -55,7 +55,9 @@ fi
 trap cleanup EXIT
 
 log "Installing $previous..."
-git fetch --quiet --depth 1 origin "refs/tags/$previous:refs/tags/$previous"
+# Only when it is missing, as in CI: --depth 1 would cut off a full clone's history.
+git rev-parse --quiet --verify "refs/tags/$previous" >/dev/null \
+    || git fetch --quiet --depth 1 origin "refs/tags/$previous:refs/tags/$previous"
 git archive "$previous" | tar -xf - -C "$old"
 cat > "$old/.env" <<CONFIG
 COMPOSE_PROFILES=search

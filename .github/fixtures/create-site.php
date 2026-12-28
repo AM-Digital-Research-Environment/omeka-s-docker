@@ -15,7 +15,7 @@ $site = $api->create('sites', [
     'o:theme' => 'default',
     'o:is_public' => true,
 ])->getContent();
-$property = $api->searchOne('properties', ['term' => 'dcterms:title'])->getContent();
+[$property] = $api->search('properties', ['term' => 'dcterms:title'])->getContent();
 $item = $api->create('items', [
     'o:is_public' => true,
     'o:site' => [['o:id' => $site->id()]],
