@@ -69,6 +69,12 @@ def resolve(config, args):
     if command == "image-source":
         # "pull" with compose.images.yml, which removes the build sections.
         return ["build" if config["services"]["php"].get("build") else "pull"]
+    if command == "local-builds":
+        # Services whose image is built from this checkout, not from a remote
+        # repository. Compose renders a local context as an absolute path.
+        contexts = {name: (service.get("build") or {}).get("context", "")
+                    for name, service in config["services"].items()}
+        return sorted(name for name, context in contexts.items() if context.startswith("/"))
     if command == "php-env-names":
         return sorted(config["services"]["php"].get("environment") or {})
     raise ValueError(f"Unknown setting: {command}")

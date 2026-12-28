@@ -7,7 +7,8 @@
 #                        Modules/themes are admin-managed volumes here, so this
 #                        checks seeding from the image, EasyAdmin's writability
 #                        condition, live install, persistence across recreation,
-#                        and the backup/restore round trip.
+#                        signing in and out, and the backup/restore round trip,
+#                        plus the web image on its own, without Compose.
 #   smoke.sh amira     — base + AMIRA overlay activated via COMPOSE_FILE in .env,
 #                        admin env vars set, search profile on. The amira-mcp
 #                        service itself is NOT built (external repo with a
@@ -19,8 +20,9 @@
 #                        its own 503 and the rest of the site must not care.
 #   smoke.sh immutable — base + compose.immutable.yml: modules/themes back in
 #                        the image layer. Checks that nothing under the document
-#                        root is writable, plus the backup/restore round trip
-#                        and the A/B image rebuild on retained volumes.
+#                        root is writable, the page cache for anonymous
+#                        visitors, plus the backup/restore round trip and the
+#                        A/B image rebuild on retained volumes.
 #   smoke.sh secrets   — base + compose.secrets.yml with the search profile:
 #                        all four credentials come from files in ./secrets
 #                        (special characters, trailing newline, admin
@@ -101,6 +103,8 @@ if [[ -e .env || -e secrets || -e "$probe_module_dir" || -e _docker/restored-loc
     exit 1
 fi
 trap cleanup EXIT
+# shellcheck source=.github/scripts/omeka-session.sh
+. .github/scripts/omeka-session.sh
 
 case "$variant" in
     base)
@@ -117,6 +121,7 @@ EOF
         # database.ini has to escape (${...} is expanded and \" ends a string).
         cat > .env <<EOF
 UPLOAD_MAX_SIZE=150M
+PAGE_CACHE_SECONDS=300
 OMEKA_SESSION_LIFETIME=86400
 OMEKA_SMTP_HOST=smtp.invalid
 OMEKA_SMTP_USERNAME=ci
@@ -313,6 +318,16 @@ if [[ "$variant" == "immutable" ]]; then
 fi
 echo "    capabilities, users, immutable code, media permissions, and port exposure: OK"
 
+if [[ "$variant" == "base" || "$variant" == "amira" ]]; then
+    log "Checking the flattened images against their base images..."
+    services=(php db)
+    [[ "$variant" == base ]] || services=(typesense)
+    for svc in "${services[@]}"; do
+        python3 .github/scripts/check-image-config.py "$svc" \
+            "$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q "$svc")")"
+    done
+fi
+
 log "Checking PHP/Omeka runtime..."
 docker compose exec -T php php -r '
     $required = ["apcu", "gd", "imagick", "intl", "mysqli", "pdo_mysql", "zip"];
@@ -367,11 +382,23 @@ if [[ "$variant" == immutable ]]; then
 fi
 
 probe() { curl -s -o /dev/null -w '%{http_code}' "$1"; }
+db_sql() {
+    docker compose exec -T db sh -c 'mysql -N -u"$MYSQL_USER" -p"${MYSQL_PASSWORD:-$(cat "$MYSQL_PASSWORD_FILE")}" "$MYSQL_DATABASE" 2>/dev/null' <<< "$1"
+}
 
 log "Probing front page..."
 code=$(probe "$url/")
 echo "    GET / -> $code"
 [[ "$code" =~ ^(200|30[123])$ ]]
+# A visit that stores nothing gets no cookie and writes no session row
+# (_docker/AnonymousVisitors.php). Nothing but such visits so far.
+if { curl -sS -D - -o /dev/null "$url/"; curl -sS -D - -o /dev/null "$url/api/items"; } | grep -i '^set-cookie:'; then
+    echo "An anonymous page view set a cookie" >&2
+    exit 1
+fi
+rows=$(db_sql 'SELECT COUNT(*) FROM session')
+[[ "$rows" == 0 ]] || { echo "Anonymous page views left ${rows:-an unknown number of} session row(s)" >&2; exit 1; }
+echo "    anonymous page views: no cookie, no session row"
 
 log "Checking private paths are not web-accessible (regression guard)..."
 # nginx must refuse Omeka's config/source/logs/deps and any stray .php.
@@ -631,10 +658,42 @@ if [[ "$variant" == "base" ]]; then
     [[ "$code" =~ ^(200|30[123])$ ]]
     echo "    live-managed modules persisted across recreation: OK"
 
+    log "Signing in and out..."
+    jar=$(mktemp)
+    password=$(sed -nE 's/.*Generated admin password: ([^[:space:]]+).*/\1/p' <<< "$php_log" | head -n 1)
+    [[ "$(sign_in "$url" "$jar" admin@example.com "$password")" == "302 "*/admin ]]
+    admin_status() { curl -sS -b "$1" -o /dev/null -w '%{http_code}' "$url/admin"; }
+    # Twice: the session has to last beyond the page after signing in.
+    [[ "$(admin_status "$jar") $(admin_status "$jar")" == "200 200" ]]
+    cp "$jar" "$jar.old"
+    curl -sS -b "$jar" -c "$jar" -o /dev/null "$url/logout"
+    [[ "$(admin_status "$jar") $(admin_status "$jar.old")" == "302 302" ]]
+    rm -f -- "$jar" "$jar.old"
+    echo "    session kept while signed in, worthless after signing out: OK"
+
+    log "Starting the web image without Compose..."
+    # It carries its own configuration (compose mounts the checkout's copies
+    # over it). Same restrictions as the web service: that is what a wrong mode
+    # on a template trips over.
+    bare=$(docker run -d --read-only --cap-drop ALL --cap-add CHOWN --cap-add NET_BIND_SERVICE \
+        --cap-add SETGID --cap-add SETUID --security-opt no-new-privileges \
+        --tmpfs /etc/nginx/conf.d --tmpfs /etc/nginx/snippets --tmpfs /var/cache/nginx --tmpfs /var/run --tmpfs /tmp \
+        "$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q web)")")
+    code=none
+    for _ in $(seq 15); do
+        code=$(docker exec "$bare" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/application/asset/css/style.css || true)
+        [[ "$code" != 200 ]] || break
+        sleep 1
+    done
+    # No php next to it: a page is nginx's 502, not nginx's welcome page.
+    page=$(docker exec "$bare" curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/ || true)
+    [[ "$code $page" == "200 502" ]] || { docker logs "$bare" >&2; docker rm -f "$bare" >/dev/null; exit 1; }
+    docker rm -f "$bare" >/dev/null
+    echo "    serves Omeka's assets and looks for php: OK"
+
     log "Testing backup and destructive restore of live-managed extensions..."
     backup_dir=$(mktemp -d -t omeka-smoke-backup.XXXXXX)
-    # A session row from the page views above, and one of a signed-in user.
-    db_sql() { docker compose exec -T db sh -c 'mysql -N -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" 2>/dev/null' <<< "$1"; }
+    # An old session of a visitor, and one of a signed-in user.
     db_sql "INSERT INTO session (id, modified, data) VALUES ('ci-anonymous', 1000, 'x'), ('ci-signed-in', 1000, 'Laminas_Auth|x')"
     bash scripts/maintenance.sh --dry-run | grep -Fx 'Sessions that would be deleted: 1'
     bash scripts/maintenance.sh | grep -F 'Deleted 1 anonymous session(s)'
@@ -868,6 +927,27 @@ if [[ "$variant" == "analytics" ]]; then
 fi
 
 if [[ "$variant" == "immutable" ]]; then
+    log "Checking the page cache for anonymous visitors (PAGE_CACHE_SECONDS)..."
+    item=$(create_site ci-cache 'Cached item')
+    # What nginx says about a page: MISS, HIT, or nothing for one that did not
+    # go through the cache.
+    cache_status() { curl -fsS -D - -o /dev/null "$@" | tr -d '\r' | sed -nE 's/^X-Page-Cache: //Ip'; }
+    for page in "$url/s/ci-cache/page/welcome" "$url/s/ci-cache/item/$item" "$url/s/ci-cache/item?fulltext_search=cached"; do
+        [[ "$(cache_status "$page") $(cache_status "$page")" == "MISS HIT" ]]
+        [[ -z "$(cache_status -b any=cookie "$page")" ]]
+        [[ -z "$(cache_status -H 'Accept: application/ld+json' "$page")" ]]
+    done
+    grep -qF 'Cached item' <<< "$(curl -fsS "$url/s/ci-cache/item/$item")"
+    # Never stored: the login form, whose token belongs to one visitor, and the API.
+    for page in "$url/login" "$url/api/items"; do
+        [[ "$(cache_status "$page") $(cache_status "$page")" == "MISS MISS" ]]
+    done
+    if curl -fsS -D - -o /dev/null "$url/s/ci-cache/page/welcome" | grep -iE '^(set-cookie|x-accel-expires):'; then
+        echo "A cached page carries a header meant for one visitor or for nginx" >&2
+        exit 1
+    fi
+    echo "    public pages reused; not for visitors with a cookie, not for forms or the API: OK"
+
     log "Testing backup and destructive restore round trip..."
     backup_dir=$(mktemp -d -t omeka-smoke-backup.XXXXXX)
     docker compose exec -T php sh -eu -c \

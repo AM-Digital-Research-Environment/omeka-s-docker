@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,8 @@ class Operations(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         shutil.copytree(REPO / "scripts", self.root / "scripts")
+        # backup.sh and restore.sh take their helper image from it.
+        shutil.copy(REPO / "Dockerfile", self.root / "Dockerfile")
         (self.root / "bin").mkdir()
         (self.root / "_docker").mkdir()
         for name in ("default-modules", "extra-modules", "default-themes", "extra-themes", "empty-modules", "empty-themes"):
@@ -85,22 +88,60 @@ esac
         return subprocess.run([BASH, "scripts/" + name, *args], cwd=self.root,
                               env=self.env, input=input, text=True, capture_output=True, timeout=20)
 
-    def rebuild_code(self, web_before, web_after):
+    def rebuild_code(self, web_before, web_after, *args):
         self.write_executable("docker", '''#!/bin/bash
 printf '%s\\n' "$*" >> "$TEST_LOG"
 case "$*" in
-  'compose version'|'compose build php web'|'compose up -d php web'|'compose restart web') exit 0 ;;
-  'compose ps -q php') echo php-id ;;
+  'compose config --format json') printf '%s\\n' "$TEST_CONFIG" ;;
+  'compose build '*) echo "$OS_PACKAGE_REFRESH" > "$TEST_LOG.os" ;;
+  'compose version'|'compose pull '*|'compose up -d '*|'compose restart web') exit 0 ;;
   'compose ps -q web')
-    if grep -qx 'compose up -d php web' "$TEST_LOG"; then echo "$TEST_WEB_AFTER"; else echo "$TEST_WEB_BEFORE"; fi ;;
+    if grep -q '^compose up -d ' "$TEST_LOG"; then echo "$TEST_WEB_AFTER"; else echo "$TEST_WEB_BEFORE"; fi ;;
+  'compose ps -q '*) echo "$4-id" ;;
   'inspect -f '*) echo healthy ;;
   *) echo "Unexpected fake Docker command: $*" >&2; exit 93 ;;
 esac
 ''')
         self.env.update(TEST_WEB_BEFORE=web_before, TEST_WEB_AFTER=web_after)
-        result = self.run_script("rebuild-code.sh")
+        result = self.run_script("rebuild-code.sh", *args)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return self.log.read_text().splitlines()
+
+    def test_rebuild_code_applies_os_updates_of_the_day(self):
+        self.env.pop("OS_PACKAGE_REFRESH", None)
+        calls = self.rebuild_code("web-1", "web-2")
+        self.assertIn("compose build php web", calls)
+        self.assertIn("compose up -d php web", calls)
+        self.assertRegex(Path(f"{self.log}.os").read_text(), r"^\d{4}-\d\d-\d\d\n$")
+
+    def local_and_remote_builds(self):
+        self.config["services"].update({
+            "php": {**self.config["services"]["php"], "build": {"context": "/srv/omeka"}},
+            "web": {"build": {"context": "/srv/omeka"}},
+            "db": {**self.config["services"]["db"], "build": {"context": "/srv/omeka/_docker/mysql"}},
+            "mcp": {"build": {"context": "https://github.com/example/mcp.git#v1"}},
+            "pulled": {"image": "example/pulled:1"},
+        })
+
+    def test_rebuild_code_all_covers_every_image_built_from_the_checkout(self):
+        self.local_and_remote_builds()
+        calls = self.rebuild_code("web-1", "web-2", "--all")
+        self.assertIn("compose build db php web", calls)
+        self.assertIn("compose up -d db php web", calls)
+
+    def test_rebuild_code_all_with_published_images(self):
+        # compose.images.yml: php, web and db are pulled, the rest still built.
+        self.local_and_remote_builds()
+        for name in ("php", "web", "db"):
+            del self.config["services"][name]["build"]
+        calls = self.rebuild_code("web-1", "web-2", "--all")
+        self.assertIn("compose pull php web db", calls)
+        self.assertFalse([call for call in calls if call.startswith("compose build")])
+        self.log.unlink()
+        self.config["services"]["search"] = {"build": {"context": "/srv/omeka/_docker/typesense"}}
+        calls = self.rebuild_code("web-1", "web-2", "--all")
+        self.assertIn("compose build search", calls)
+        self.assertIn("compose up -d php web db search", calls)
 
     def test_rebuild_code_restarts_a_web_container_compose_kept(self):
         # Only mounted nginx templates changed: Compose keeps the container.
@@ -550,13 +591,17 @@ class SecretFiles(unittest.TestCase):
 class DatabasePasswordGuard(unittest.TestCase):
     """_docker/mysql/require-password.sh, in front of MySQL's entrypoint."""
 
-    def start(self, **env):
+    def start(self, script=None, **env):
         with tempfile.TemporaryDirectory() as tmp:
             upstream = Path(tmp, "docker-entrypoint.sh")
             upstream.write_text('#!/bin/sh\necho "started $*"\n')
             upstream.chmod(0o755)
+            guard = REPO / "_docker/mysql/require-password.sh"
+            if script is not None:
+                guard = Path(tmp, "require-password")
+                guard.write_text(script)
             return subprocess.run(
-                ["sh", str(REPO / "_docker/mysql/require-password.sh"), "mysqld", "--x=1"],
+                ["sh", str(guard), "mysqld", "--x=1"],
                 env={"PATH": f"{tmp}:/usr/bin:/bin", **env}, capture_output=True, text=True,
             )
 
@@ -571,6 +616,22 @@ class DatabasePasswordGuard(unittest.TestCase):
             result = self.start(MYSQL_PASSWORD=value)
             self.assertEqual((result.returncode, result.stdout), (1, ""), value)
             self.assertIn(message, result.stderr)
+
+    def test_the_published_sample_password_only_stops_a_new_site(self):
+        sample = "your_secure_mysql_password_here"
+        with tempfile.TemporaryDirectory() as data:
+            script = (REPO / "_docker/mysql/require-password.sh").read_text().replace("/var/lib/mysql", data)
+            self.assertIn(data, script)
+            for initialised, code, output, message in ((False, 1, "", "still the published sample"),
+                                                       (True, 0, "started mysqld --x=1\n", "WARNING")):
+                if initialised:
+                    Path(data, "mysql").mkdir()
+                result = self.start(script=script, MYSQL_PASSWORD=sample)
+                self.assertEqual((result.returncode, result.stdout), (code, output), result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_the_example_settings_hold_no_password(self):
+        self.assertIn("\nMYSQL_PASSWORD=\n", (REPO / ".env.example").read_text())
 
 
 class CaddyCertificates(unittest.TestCase):
@@ -816,29 +877,35 @@ class Workflows(unittest.TestCase):
 
 
 class PinnedImages(unittest.TestCase):
-    """The alpine pin is repeated outside any Dependabot ecosystem."""
+    """Values that two files need, and one of them states."""
 
-    def test_helper_image_matches_the_dockerfile_alpine_pin(self):
-        # backup.sh and restore.sh run their tar/test work in a throwaway alpine
-        # container. That pin is plain shell, so no Dependabot ecosystem offers
-        # it an update and a Dockerfile bump would leave it behind on an image
-        # that stops receiving security patches. Assert the three agree, so a
-        # Dependabot PR that touches only the Dockerfile fails here and the
-        # scripts get updated in the same commit.
+    def test_backup_and_restore_use_the_dockerfile_alpine_pin(self):
+        # Dependabot updates the Dockerfile and cannot see a pin in a script.
         dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
         pins = re.findall(r"^FROM\s+(alpine:\S+)", dockerfile, re.MULTILINE)
-        self.assertEqual(
-            len(pins), 1, f"expected exactly one alpine FROM in the Dockerfile, got {pins}"
-        )
-        expected = pins[0]
-        self.assertIn("@sha256:", expected, "the Dockerfile alpine pin must carry a digest")
+        self.assertEqual(len(pins), 1, f"expected exactly one alpine FROM in the Dockerfile, got {pins}")
+        self.assertIn("@sha256:", pins[0], "the Dockerfile alpine pin must carry a digest")
         for script in ("scripts/backup.sh", "scripts/restore.sh"):
-            found = re.findall(
-                r'^HELPER_IMAGE="([^"]+)"',
-                (REPO / script).read_text(encoding="utf-8"),
-                re.MULTILINE,
-            )
-            self.assertEqual(found, [expected], f"{script} HELPER_IMAGE must be {expected}")
+            text = (REPO / script).read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"alpine:\d", f"{script} must not carry a pin of its own")
+            lines = re.findall(r"^HELPER_IMAGE=.*$", text, re.MULTILINE)
+            self.assertEqual(len(lines), 1, script)
+            result = subprocess.run([BASH, "-c", lines[0] + '\nprintf %s "$HELPER_IMAGE"'],
+                                    env=dict(os.environ, PROJECT_DIR=str(REPO)), text=True, capture_output=True)
+            self.assertEqual(result.stdout, pins[0], script)
+
+    def test_web_image_defaults_match_compose(self):
+        # The web image carries its configuration and starts without Compose:
+        # the variables in it need the values Compose would have set.
+        dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
+        block = re.search(r"^ENV (.+?)(?<!\\)\n", dockerfile[dockerfile.index(" AS web\n"):], re.DOTALL | re.MULTILINE)
+        image = dict(item.split("=", 1) for item in shlex.split(block.group(1).replace("\\\n", " ")))
+        compose = (REPO / "docker-compose.yml").read_text(encoding="utf-8")
+        names = re.search(r"NGINX_ENVSUBST_FILTER=\^\((.+)\)\$\$$", compose, re.MULTILINE).group(1)
+        expected = {name: re.search(rf"- {name}=\$\{{{name}:-(.*)\}}$", compose, re.MULTILINE).group(1)
+                    for name in names.split("|")}
+        self.assertEqual(image.pop("NGINX_ENVSUBST_FILTER").replace("\\$", "$"), f"^({names})$")
+        self.assertEqual(image, expected)
 
     def test_omeka_version_defaults_agree(self):
         # The fallback after `:-` is the version a deployment gets when .env
@@ -885,7 +952,9 @@ class ImportExternal(unittest.TestCase):
         shutil.copyfile(REPO / "_docker/local.config.php", self.root / "_docker/local.config.php")
         (self.root / "_docker/default-modules.txt").write_text(
             "# comment\nActivityLog\ngh:Daniel-KM/Omeka-S-module-Common\n")
-        (self.root / "Dockerfile").write_text("ARG OMEKA_VERSION=4.2.1\n")
+        # An older core, and the line restore.sh takes its helper image from.
+        alpine = (REPO / "Dockerfile").read_text().splitlines()[0]
+        (self.root / "Dockerfile").write_text(f"{alpine}\nARG OMEKA_VERSION=4.2.1\n")
         (self.root / ".env").write_text("MYSQL_PASSWORD=test-only\n")
         self.old = self.base / "old site"
         for sub in ("application", "config", "files/original", "files/large", "files/asset",

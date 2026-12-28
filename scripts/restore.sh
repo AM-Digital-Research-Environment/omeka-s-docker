@@ -33,7 +33,10 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BACKUP_DIR=""
 FORCE=false
 RESTORE_SEARCH=false
-HELPER_IMAGE="alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
+# tar and file checks run in a throwaway Alpine container. The pinned release is
+# the Dockerfile's, so that Dependabot's update there covers this one as well.
+HELPER_IMAGE="$(sed -nE 's/^FROM (alpine:[^[:space:]]+@sha256:[0-9a-f]{64}) AS toolfetcher$/\1/p' "$PROJECT_DIR/Dockerfile")"
+[[ -n "$HELPER_IMAGE" ]] || { echo "ERROR: no pinned 'FROM alpine:... AS toolfetcher' line in $PROJECT_DIR/Dockerfile." >&2; exit 1; }
 # Prefix for each shell run in the db container: the password comes from the
 # container's MYSQL_PASSWORD_FILE (compose.secrets.yml) or MYSQL_PASSWORD.
 # shellcheck disable=SC2016 # expanded by the container's shell, not here

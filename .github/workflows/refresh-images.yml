@@ -1,0 +1,36 @@
+name: Refresh published images
+
+# Rebuilds the latest release's php, web and db images every week. Its code does
+# not change; the operating systems underneath get security updates that sites
+# using compose.images.yml would otherwise wait for until the next release.
+#
+# Only starts publish-images.yml on the release tag, which is also what runs the
+# full CI suite first: a build that fails it is not published.
+
+on:
+  schedule:
+    - cron: "40 2 * * 2"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  start:
+    name: Rebuild the latest release
+    # Not in forks: they cannot push to the registry path.
+    if: github.repository == 'AM-Digital-Research-Environment/omeka-s-docker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Start publish-images.yml on the release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$(gh release view --json tagName --jq .tagName)"
+          gh workflow run publish-images.yml --ref "$tag"
+          echo "Rebuilding the images of $tag." >> "$GITHUB_STEP_SUMMARY"

@@ -82,12 +82,22 @@ bash scripts/rebuild-code.sh
 # Also re-download modules that track a branch rather than a fixed version
 bash scripts/rebuild-code.sh --refresh
 
-# Also fetch newer base images (PHP, nginx) first
+# Also the other images built here: database, search, HTTPS, statistics.
+# The database restarts, so back up first
+bash scripts/rebuild-code.sh --all
+
+# Also fetch newer base images first
 bash scripts/rebuild-code.sh --pull
 
 # Build only — don't touch the running site
 bash scripts/rebuild-code.sh --no-start
 ```
+
+Every run installs the day's security updates for the operating systems inside
+the images. A plain `docker compose build` does not: Docker reuses the updates it
+installed last time (`OS_PACKAGE_REFRESH` in
+[CONFIGURATION.md](CONFIGURATION.md#modules-themes-and-extras) is what the script
+sets to avoid that).
 
 ## Accessing Containers
 
@@ -143,23 +153,21 @@ docker system df
 ## Keeping things up to date
 
 ```bash
-# Newer MySQL: db is built from _docker/mysql, so `docker compose pull` skips
-# it. Back up first; recreating db restarts the database briefly.
+# Every image this site builds, with current security updates. The site is away
+# for about a minute while the database restarts.
 bash scripts/backup.sh
-docker compose build --pull db
-docker compose up -d --no-deps db
+bash scripts/rebuild-code.sh --all
 
-# Newer Typesense (search profile): built from _docker/typesense, same way
-docker compose build --pull typesense
-docker compose up -d --no-deps typesense
+# Just PHP and the web server: the site pauses for a few seconds
+bash scripts/rebuild-code.sh
 
-# Newer Caddy (compose.tls.yml only): built from _docker/caddy, same way
-docker compose build --pull caddy
-docker compose up -d --no-deps caddy
-
-# Newer PHP and web server base images, then rebuild
-bash scripts/rebuild-code.sh --pull
+# One other service
+export OS_PACKAGE_REFRESH="$(date +%F)"
+docker compose build typesense && docker compose up -d --no-deps typesense
 ```
+
+With [compose.images.yml](../compose.images.yml) the same commands fetch the
+published images instead, which are rebuilt every week.
 
 ## Backup & Restore
 

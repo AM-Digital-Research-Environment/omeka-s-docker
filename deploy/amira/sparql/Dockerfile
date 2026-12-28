@@ -11,7 +11,10 @@ FROM ghcr.io/oxigraph/oxigraph:0.5.14@sha256:85b1102114e7d6d234fe893adad291c6dfa
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
 
 # upgrade: take Debian security fixes published after the base image was built.
-RUN apt-get update \
+# A new value repeats the OS update below; scripts/rebuild-code.sh passes the date.
+ARG OS_PACKAGE_REFRESH=stable
+RUN echo "OS packages as of: ${OS_PACKAGE_REFRESH}" \
+    && apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends socat \
     && rm -rf /var/lib/apt/lists/* \

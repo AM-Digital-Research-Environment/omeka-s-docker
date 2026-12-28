@@ -410,10 +410,13 @@ backup fails.
 
 ### Visitor sessions and logs
 
-Omeka stores a session in the database for every visit, and a crawler that
-ignores cookies starts a new one with every page. They stay for 14 days: the
-reference site had 920,000 rows (940 MB), all but a handful anonymous. Omeka
-also never rotates `logs/application.log`. One daily job handles both:
+Omeka on its own stores a session in the database for every visit, and a crawler
+that ignores cookies starts a new one with every page: the reference site had
+920,000 rows (940 MB), all but a handful empty. This stack does not save a
+session that holds nothing (`OMEKA_SAVE_EMPTY_SESSIONS=true` brings that back).
+What remains are sessions with something in them, such as a login form that was
+opened and left, and those a site collected before. Omeka also never rotates
+`logs/application.log`. One daily job handles both:
 
 ```bash
 30 2 * * * <user> cd /path/to/omeka-s-docker && bash scripts/maintenance.sh
@@ -429,10 +432,40 @@ free space for a copy of what is left):
 docker compose exec db sh -c 'mysql -h 127.0.0.1 -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e "OPTIMIZE TABLE session"'
 ```
 
-To have fewer of them in the first place, keep crawlers off the pages that
-multiply without end, such as faceted browse and search URLs: a `robots.txt`
-with `Disallow` rules for them (some modules manage one; or serve a file from
-your HTTPS proxy), and a block at the proxy for the bots that ignore it.
+To have less work from crawlers, keep them off the pages that multiply without
+end, such as faceted browse and search URLs: a `robots.txt` with `Disallow` rules
+for them (some modules manage one; or serve a file from your HTTPS proxy), and a
+block at the proxy for the bots that ignore it.
+
+### Page cache for visitors
+
+Crawlers and first-time visitors mostly ask for the same few pages. With
+
+```bash
+PAGE_CACHE_SECONDS=60
+```
+
+in `.env` (then `docker compose up -d php web`), nginx answers from its own copy
+for a minute instead of having PHP build the page again. It is off by default.
+
+What is reused is narrow on purpose: public pages and redirects of a site, for
+visitors without any cookie. Someone who is signed in always gets a fresh page,
+and so does everyone for forms, the API, the admin, and any page for which a
+module sets its own `Cache-Control`. The `X-Page-Cache` header says `HIT` when a
+copy was used.
+
+Before you turn it on:
+
+- **Changes take up to that long to show** for visitors, and so does hiding: a page
+  you make private can still be read for the rest of its minute.
+- **A module that shows visitors different things** by address, language or
+  browser needs it off, unless it sends a `Vary` header or sets a cookie.
+- **Visits counted inside Omeka** miss the reused pages. Matomo
+  ([ANALYTICS.md](ANALYTICS.md)) counts in the browser and is not affected.
+- **The gain depends on your traffic.** It is the share of page views that repeat
+  within the time you set: on the reference site at most 19% of the requests PHP
+  answers at 60 seconds, because the data behind its charts is marked private and
+  stays out.
 
 ### Disk housekeeping
 
@@ -443,7 +476,7 @@ updates:
 
 ```bash
 docker system df             # what is using the space
-docker builder prune -f      # build cache; the next build is slower once
+docker builder prune -f --filter until=168h   # build cache not used for a week
 docker image prune -a -f     # images no container uses, including old releases
 ```
 
@@ -561,7 +594,8 @@ Working order for any change that rebuilds images or touches the database:
    resource limits and custom volume names.
 3. Take a backup. Use `--quiesce` when SQL/media consistency matters, and pause
    external writers as well.
-4. Rebuild matching PHP and web images: `bash scripts/rebuild-code.sh --pull`.
+4. Rebuild: `bash scripts/rebuild-code.sh` for the PHP and web images alone, or
+   with `--all` for every image built here; that one restarts the database.
 5. If the change is to the `db` service's `command`, apply it with
    `docker compose up -d db` inside the maintenance window — the application
    rebuild helper does not necessarily recreate an already-running database.

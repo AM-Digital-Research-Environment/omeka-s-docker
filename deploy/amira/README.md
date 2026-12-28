@@ -550,8 +550,11 @@ data the dump already offers in compressed form.
 ### Updating
 
 The Oxigraph and Debian base images are pinned by digest in
-[`sparql/Dockerfile`](sparql/Dockerfile), and Dependabot proposes updates. To
-apply one: `docker compose build sparql && docker compose up -d sparql`.
+[`sparql/Dockerfile`](sparql/Dockerfile), and Dependabot proposes updates.
+`bash scripts/rebuild-code.sh --all` applies them together with those of every
+other image built here, security updates of the operating systems included. The
+MCP server is the exception: see
+[update-amira-mcp.sh](update-amira-mcp.sh).
 
 ## Web analytics
 

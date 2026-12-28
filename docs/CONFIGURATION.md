@@ -15,6 +15,23 @@ means running `bash scripts/rebuild-code.sh` rather than just restarting.
 The database's own root password is generated randomly at first start and is
 never needed for day-to-day work.
 
+### Changing the database password
+
+`MYSQL_PASSWORD` sets the password when the database is created. Later, change it
+in both places: first in the database, while the old one still works, then in
+`.env`.
+
+```bash
+openssl rand -hex 24     # the new password
+docker compose exec db sh -c 'mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" -e "ALTER USER USER() IDENTIFIED BY \"$1\""' _ NEW-PASSWORD
+nano .env                # MYSQL_PASSWORD=NEW-PASSWORD
+docker compose up -d db php
+```
+
+The site shows errors between the second and the last step. With
+`compose.secrets.yml`, the file takes the place of `.env`: see
+[Living with it](#living-with-it).
+
 ## The site
 
 | Setting | Required | Default | What it does |
@@ -30,7 +47,8 @@ never needed for day-to-day work.
 | `OMEKA_LOCAL_CONFIG` | No | `./_docker/local.config.php` | Path to your copy of Omeka's own configuration file |
 | `OMEKA_SESSION_COOKIE_SECURE` | With HTTPS | `false` (`true` with `compose.tls.yml`) | `true` marks the login cookie *Secure*, so browsers only send it over HTTPS. Set it to `true` whenever the site is served over HTTPS through your own proxy; the [bundled HTTPS overlay](#bundled-https-composetlsyml) does that for you. Leave it `false` for a plain-HTTP install, or logging in stops working |
 | `OMEKA_SESSION_COOKIE_SAMESITE` | No | `Lax` | The login cookie's SameSite policy (`Lax`, `Strict` or `None`). `Lax` suits nearly every site |
-| `OMEKA_SESSION_LIFETIME` | No | 14 days (Omeka's) | Seconds an idle session is kept, signed-in ones included. To get rid of the many anonymous ones without shortening logins, schedule [`scripts/maintenance.sh`](PRODUCTION.md#visitor-sessions-and-logs) instead |
+| `OMEKA_SESSION_LIFETIME` | No | 14 days (Omeka's) | Seconds an idle session is kept, signed-in ones included. To get rid of old anonymous ones without shortening logins, schedule [`scripts/maintenance.sh`](PRODUCTION.md#visitor-sessions-and-logs) instead |
+| `OMEKA_SAVE_EMPTY_SESSIONS` | No | `false` | Omeka on its own gives every visitor a cookie and a database row, even when there is nothing to remember. This stack skips both until something is: a login, a form, a message. `true` brings Omeka's behaviour back, should a module depend on it |
 | `OMEKA_SKIP_VOCABULARIES` | No | — | Prefixes of vocabularies not to import, comma-separated. `frapo,fabio,geo,marcrel` leaves out all the bundled ones |
 | `UPLOAD_MAX_SIZE` | No | `100M` | Largest upload: one form submission with all its files. A number and `K`, `M` or `G`. Sets nginx and PHP together; an HTTPS proxy of your own has its own limit. Unfinished uploads go to disk, so allow for about twice the size in free space. Long uploads also have to finish within PHP's 300 seconds |
 | `COMPOSE_PROJECT_NAME` | Recommended | folder name | Names the containers and volumes. Without it, renaming the folder starts an empty site beside the old data. Set it before the first start; on a running site, only to the name `docker compose ls` shows |
@@ -84,6 +102,7 @@ secrets:
 | `FRAME_ANCESTORS` | No | `'self'` | Which other websites may embed your site in a frame. Default: only your own. Example: `"'self' https://www.example.org"` |
 | `NGINX_API_RATE_LIMIT` | No | `off` | `on` limits how fast each client may call the REST API (`/api`, `/api-local`): after a burst of 20, requests beyond the rate get `429 Too Many Requests`. Off by default so harvesters and scripts keep working as before. Behind a proxy it only sees real client addresses if `NGINX_TRUSTED_PROXY_CIDR` is right. See [API rate limit](PRODUCTION.md#api-rate-limit) |
 | `NGINX_API_RATE` | No | `10r/s` | The rate when the limit is on, in nginx's `limit_req` notation: `10r/s` (per second) or `600r/m` (per minute) |
+| `PAGE_CACHE_SECONDS` | No | `0` (off) | Lets nginx reuse a public page for this many seconds for visitors who are not signed in. Try `60` on a site that crawlers keep busy. Read [what it does and doesn't do](PRODUCTION.md#page-cache-for-visitors) first |
 | `NGINX_LOGIN_RATE` | No | `5r/m` | How often one client address may open `/login` or `/forgot-password` after the burst below; more gets `429`. Opening the page counts, not only failed logins |
 | `NGINX_LOGIN_BURST` | No | `3` | Requests allowed at once on top of the first. Raise both when many people sign in from one address, for example `30r/m` and `40` for a class |
 | `NGINX_HSTS_MAX_AGE` | No | `0` | Seconds for a `Strict-Transport-Security` header, which tells browsers to use HTTPS only. Sent only on requests your HTTPS proxy forwarded as HTTPS; `0` sends nothing. Use `31536000` (a year) once HTTPS works — browsers remember it, so don't set it while still testing. You can set HSTS on the proxy instead; don't do both. With `compose.tls.yml` leave it at `0`: Caddy sends the header (`CADDY_HSTS_MAX_AGE`) |
@@ -142,6 +161,7 @@ own interface; see [ANALYTICS.md](ANALYTICS.md).
 | `EXTRA_MODULES_FILE` | No | `_docker/empty-modules.txt` | **rebuild** — points at a second module list. This is how a deployment folder adds its own modules |
 | `EXTRA_THEMES_FILE` | No | `_docker/empty-themes.txt` | **rebuild** — the same, for themes |
 | `OMEKA_ASSET_REFRESH` | No | `stable` | **rebuild** — forces modules to be downloaded again. `rebuild-code.sh --refresh` sets it for you; you shouldn't need it by hand |
+| `OS_PACKAGE_REFRESH` | No | `stable` | **rebuild** — any new value makes the next build install the latest security updates of the images' operating systems. `rebuild-code.sh` sets it to the date; leave it out of `.env` |
 
 ## Search (optional)
 
@@ -171,8 +191,8 @@ Search adds little risk:
 | `PHP_PM_MIN_SPARE_SERVERS` | No | `1` | Keep at least this many idle and ready |
 | `PHP_PM_MAX_SPARE_SERVERS` | No | `3` | Shut down idle workers above this many |
 | `PHP_PM_MAX_REQUESTS` | No | `500` | Restart a worker after this many requests, so slow memory leaks can't build up |
-
 | `DB_BUFFER_POOL` | No | `512M` | MySQL's main cache. About half of `DB_MEMORY_LIMIT`; see [DB_TUNING.md](DB_TUNING.md) |
+| `DB_PERFORMANCE_SCHEMA` | No | `OFF` | `ON` collects detailed statistics about queries, for about 240 MB more memory; see [DB_TUNING.md](DB_TUNING.md#server-settings) |
 
 The five `PHP_PM_*` settings must be whole numbers greater than zero, or the site refuses to start.
 Per-service memory and CPU caps are covered in
@@ -183,7 +203,7 @@ Per-service memory and CPU caps are covered in
 | Setting | Required | Default | What it does |
 |---------|----------|---------|--------------|
 | `COMPOSE_FILE` | No | — | Switches on overlays and deployment folders, e.g. `docker-compose.yml:compose.amira.yml`. Once set, every `docker compose` command includes it automatically. The order matters: see [overlay order](INSTITUTION_SETUP.md#overlay-order) |
-| `OMEKA_IMAGE_TAG` | With `compose.images.yml` | — | The release whose prebuilt images to run, such as `v2.15.0`; the one you checked out. `OMEKA_IMAGE_REGISTRY` points at another registry |
+| `OMEKA_IMAGE_TAG` | With `compose.images.yml` | — | The release whose prebuilt images to run, such as `v2.16.0`; the one you checked out. `OMEKA_IMAGE_REGISTRY` points at another registry |
 | `COMPOSE_PROFILES` | No | — | Switches on optional services, e.g. `search` |
 | `SECRETS_DIR` | With `compose.secrets.yml` | — | The directory holding the secret files (e.g. `./secrets`). See [file-based secrets](#file-based-secrets-optional) |
 | `AMIRA_MCP_VERSION` | No | see `compose.amira.yml` | AMIRA only: which release of the MCP server to run. Set it with `deploy/amira/update-amira-mcp.sh` |
