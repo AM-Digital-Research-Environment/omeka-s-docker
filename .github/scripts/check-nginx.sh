@@ -498,7 +498,9 @@ sleep 1
 api_log="$(docker logs "$web_api" 2>/dev/null)"
 if grep -q 'SECRET' <<< "$api_log"; then
     fail "a key value reached the access log of rate-limited requests"
-elif grep -F '"check-api-burst"' <<< "$api_log" | grep -qE '" 429 [0-9]+ '; then
+# One grep: piped into grep -q, the first is cut off while writing on a busy
+# machine, and pipefail makes that a failure.
+elif grep -qE '" 429 [0-9]+ .*"check-api-burst"' <<< "$api_log"; then
     echo "    ok  429s logged, keys redacted"
 else
     fail "no redacted 429 line for the burst in the access log"
