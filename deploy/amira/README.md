@@ -595,15 +595,34 @@ service and no memory here. **Pilot, off by default**: without the overlay in
   and adds a secret without which that machine answers nothing.
 - **When the machine is off**, `/chat/` answers `502` or `504`, the theme's chat
   button does not appear, and the rest of the site is unaffected.
-- **Load on this host.** None on Omeka or its database: the assistant searches
-  its own copy of the public records, on the model machine. That copy is
+- **Load on this host.** Hardly any on Omeka or its database: the assistant
+  searches its own copy of the public records, on the model machine. That copy is
   refreshed as every AMIRA MCP server does it: a daily check, and a new crawl of
   the public API (four requests at a time) when something changed, or weekly.
+  *Export for Zotero*, under an answer, makes the visitor's browser load the
+  reference of each cited record from this site (`/cite/<id>/ris`).
   nginx passes `/chat/` on without PHP and keeps at most 100 connections open for
   it, 20 per visitor (`nginx-chat-limits.conf`).
-- **What leaves this host**: the question, the conversation's id, the page's
-  language, the browser's usual request headers, and the visitor's address for
-  the rate limit. Not Omeka's cookie.
+- **What leaves this host**, and goes to the model machine only:
+  - *With every request*: the visitor's address, for the rate limit, and the
+    browser's usual request headers. One of them, `Referer`, is the full address
+    of the open page, which on the search page contains the words searched for.
+    The assistant neither uses nor logs it. Omeka's cookie is withheld. Every
+    page with the chat button loads the chat's script, which browsers keep for
+    five minutes, so all this is sent even if nobody opens the chat.
+  - *When the chat is opened*: the page's language, the number of the open
+    record or the name of the page, so that fitting questions can be offered,
+    and the id of the conversation if there is one.
+  - *With a question*: its text, the conversation's id, the language and the
+    record or page as above, and whether it was typed or came from one of the
+    chat's buttons. A click on "Was this helpful?" sends the id with yes or no.
+  - *Only when the visitor chooses to*: text they selected on a page, to have it
+    explained; the numbers of the records they saved on the site, 20 at most; and
+    their answers in the guided search. The last two then go with every question,
+    until the visitor removes them or starts a new conversation.
+
+  What the model machine does with it is described in amira-chat's README, under
+  *Privacy*.
 
 ### Switching the assistant on
 
