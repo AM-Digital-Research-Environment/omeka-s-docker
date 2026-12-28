@@ -109,6 +109,9 @@ jobs:
       - name: Build or pull the image
         id: image
         run: |
+          # Without pipefail a failed build piped into tee counts as a success,
+          # and the retry below never runs.
+          set -o pipefail
           read -ra args <<< "$COMPOSE_ARGS"
           docker compose "${args[@]}" config --format json > compose.json
           # Not `config --images <service>`: that also lists the service's
