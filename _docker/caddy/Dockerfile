@@ -24,7 +24,7 @@
 FROM caddy:2.11.9-builder-alpine@sha256:9b3b78b3c3217d80a9c3b1ed0bef225f88a08b13b6ab49d2acb9c25236ce2d8b AS builder
 
 # Space-separated module@version pairs, pinned with xcaddy --replace.
-ARG CADDY_GO_MODULES="golang.org/x/net@v0.64.0 github.com/klauspost/compress@v1.20.2 go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0"
+ARG CADDY_GO_MODULES="golang.org/x/net@v0.64.0 github.com/klauspost/compress@v1.20.2 go.opentelemetry.io/otel/sdk@v1.47.0 go.opentelemetry.io/otel/sdk/log@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0"
 
 # xcaddy builds the release named by CADDY_VERSION (set by the builder image),
 # with no plugins.
