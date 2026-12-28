@@ -824,6 +824,7 @@ if [[ "$variant" == "analytics" ]]; then
     reused yes "a page php allows is reused" "$web_cache" "/s/a/page?allow=60"
     [[ "$(page "$web_cache" "/s/a/page?allow=60")" == "HIT "* ]] || fail "a reused page does not say X-Page-Cache: HIT"
     reused yes "so is a redirect" "$web_cache" "/s/a/redirect?allow=60&to"
+    reused yes "a client that sends no Accept header" "$web_cache" "/s/a/page?allow=60" -H 'Accept:'
     reused no "a page php did not allow" "$web_cache" "/s/a/plain"
     reused no "not even one marked public for a day" "$web_cache" "/s/a/public?cc=public,%20max-age=86400"
     reused no "a page that sets a cookie" "$web_cache" "/s/a/cookie?allow=60&cookie"

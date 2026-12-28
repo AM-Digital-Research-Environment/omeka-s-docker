@@ -55,6 +55,7 @@ jobs:
           php -l _docker/AnonymousVisitors.php
           php .github/scripts/test-stack-config.php
           php -l .github/fixtures/create-site.php
+          php -l .github/scripts/test-anonymous-visitors.php
           php -l .github/fixtures/ImmutableProbe/Module.php
           php -l .github/fixtures/ImmutableProbe/config/module.config.php
           for file in _docker/vocabularies/*.json deploy/amira/vocabularies/*.json; do

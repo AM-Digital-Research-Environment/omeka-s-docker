@@ -96,11 +96,21 @@ final class AnonymousVisitors extends AbstractListenerAggregate
     {
         $request = $event->getRequest();
         $response = $event->getResponse();
-        $route = $event->getRouteMatch();
-        if (!$request instanceof Request || !$response instanceof Response || !$route
-            || !$request->isGet() || !$route->getParam('__SITE__')
-            || !in_array($response->getStatusCode(), self::REUSABLE_STATUS, true)
-            || $event->getApplication()->getServiceManager()->get('Omeka\AuthenticationService')->hasIdentity()) {
+        if (!$request instanceof Request || !$response instanceof Response || !$request->isGet()
+            || !in_array($response->getStatusCode(), self::REUSABLE_STATUS, true)) {
+            return false;
+        }
+        // A module that sends an old address to the current one may answer before
+        // Laminas has matched the route.
+        $route = $event->getRouteMatch() ?? $event->getRouter()->match($request);
+        $services = $event->getApplication()->getServiceManager();
+        if (!$route?->getParam('__SITE__') || $services->get('Omeka\AuthenticationService')->hasIdentity()) {
+            return false;
+        }
+        // Until an update's migration has run, Omeka sends every page to
+        // /maintenance. That must not outlast it.
+        $omeka = $services->get('Omeka\Status');
+        if (!$omeka->isInstalled() || ($omeka->needsVersionUpdate() && $omeka->needsMigration())) {
             return false;
         }
         // Set by a controller or a module: it knows better.

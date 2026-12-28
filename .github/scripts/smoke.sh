@@ -658,6 +658,10 @@ if [[ "$variant" == "base" ]]; then
     [[ "$code" =~ ^(200|30[123])$ ]]
     echo "    live-managed modules persisted across recreation: OK"
 
+    log "Checking which sessions are dropped and which responses nginx may reuse..."
+    docker compose exec -T php sh -ec 'cat > /tmp/test.php; php /tmp/test.php; rm /tmp/test.php' \
+        < .github/scripts/test-anonymous-visitors.php
+
     log "Signing in and out..."
     jar=$(mktemp)
     password=$(sed -nE 's/.*Generated admin password: ([^[:space:]]+).*/\1/p' <<< "$php_log" | head -n 1)
@@ -947,6 +951,15 @@ if [[ "$variant" == "immutable" ]]; then
         exit 1
     fi
     echo "    public pages reused; not for visitors with a cookie, not for forms or the API: OK"
+    # While its database is away, Omeka sends every page to /install. Kept, that
+    # would outlast the outage.
+    page="$url/s/ci-cache/item/$item?outage"
+    docker compose stop db
+    [[ "$(probe "$page") $(cache_status "$page")" == "302 MISS" ]]
+    docker compose start db
+    wait_healthy db php web
+    [[ "$(probe "$page")" == 200 ]]
+    echo "    nothing kept from an outage: OK"
 
     log "Testing backup and destructive restore round trip..."
     backup_dir=$(mktemp -d -t omeka-smoke-backup.XXXXXX)
