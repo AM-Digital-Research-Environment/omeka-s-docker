@@ -33,7 +33,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BACKUP_DIR=""
 FORCE=false
 RESTORE_SEARCH=false
-HELPER_IMAGE="alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+HELPER_IMAGE="alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
 # Prefix for each shell run in the db container: the password comes from the
 # container's MYSQL_PASSWORD_FILE (compose.secrets.yml) or MYSQL_PASSWORD.
 # shellcheck disable=SC2016 # expanded by the container's shell, not here

@@ -119,7 +119,7 @@ if [[ "$KEEP" != 0 && "$DEFAULT_LAYOUT" != true ]]; then
     echo "       to prune alongside an explicit backup directory." >&2
     exit 2
 fi
-HELPER_IMAGE="alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+HELPER_IMAGE="alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e"
 # Prefix for each shell run in the db container. The database password is
 # read there, from the container's own configuration: MYSQL_PASSWORD_FILE
 # when compose.secrets.yml is active, MYSQL_PASSWORD otherwise. It never
