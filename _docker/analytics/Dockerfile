@@ -21,7 +21,7 @@
 # An upgrade is a new FROM line and a rebuild; Matomo then asks once, in its
 # own interface, to upgrade the database (or: docker compose exec matomo
 # ./console core:update). Pinned by digest; Dependabot watches this directory.
-FROM matomo:6.0.0-fpm-alpine@sha256:4dd9e78ff4ac26b46fe5a1d9d81f89304eea06d1ac4e14e6e2dfdace9d35d084 AS matomo
+FROM matomo:6.0.0-fpm-alpine@sha256:b0a4a58de79a693fe369af90f93f92a1e6e3d9ca28676b419cf0da02459f5ae4 AS matomo
 
 RUN apk upgrade --no-cache \
     # The mount points of the two volumes, owned by www-data so that Docker
