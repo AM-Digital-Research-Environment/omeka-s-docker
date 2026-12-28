@@ -608,11 +608,11 @@ service and no memory here. **Pilot, off by default**: without the overlay in
   it, 20 per visitor (`nginx-chat-limits.conf`).
 - **What leaves this host**, and goes to the model machine only:
   - *With every request*: the visitor's address, for the rate limit, and the
-    browser's usual request headers. One of them, `Referer`, is the full address
-    of the open page, which on the search page contains the words searched for.
-    The assistant neither uses nor logs it. Omeka's cookie is withheld. Every
-    page with the chat button loads the chat's script, which browsers keep for
-    five minutes, so all this is sent even if nobody opens the chat.
+    browser's usual request headers. nginx withholds two of them: Omeka's cookie,
+    and the address of the open page (`Referer`), which on the search page
+    contains the words searched for. Every page with the chat button loads the
+    chat's script, which browsers keep for five minutes, so all this is sent even
+    if nobody opens the chat.
   - *When the chat is opened*: the page's language, the number of the open
     record or the name of the page, so that fitting questions can be offered,
     and the id of the conversation if there is one.

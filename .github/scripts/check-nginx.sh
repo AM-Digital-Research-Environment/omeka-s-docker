@@ -47,10 +47,11 @@
 #   amira-chat     with the model machine unreachable, /chat/ answers 502 and
 #                  nginx still starts; with a stand-in it proxies over verified
 #                  TLS with the path unchanged, the token and the visitor's
-#                  address overwritten and Omeka's cookie withheld; allow/deny
-#                  lines in proxy.conf hold; a visitor's 21st open connection
-#                  gets 429 while the site still answers; a machine presenting another
-#                  certificate for the same name gets nothing.
+#                  address overwritten, Omeka's cookie and the open page's
+#                  address withheld; allow/deny lines in proxy.conf hold; a
+#                  visitor's 21st open connection gets 429 while the site still
+#                  answers; a machine presenting another certificate for the
+#                  same name gets nothing.
 #
 # No stack is started: a few nginx containers, plus the stand-ins, on a
 # throwaway network, all removed on exit. The Omeka, MCP and SPARQL upstreams
@@ -121,7 +122,7 @@ if [[ "$variant" == "amira-chat" ]]; then
             '    location / {' \
             '        default_type text/plain;' \
             '        add_header X-Accel-Buffering no always;' \
-            '        return 200 "uri=$request_uri token=$http_x_amira_chat_proxy ip=$http_x_real_ip cookie=[$http_cookie]\n";' \
+            '        return 200 "uri=$request_uri token=$http_x_amira_chat_proxy ip=$http_x_real_ip cookie=[$http_cookie] referer=[$http_referer]\n";' \
             '    }' \
             '}' > "$workdir/chat-$who/stub.conf"
     done
@@ -623,6 +624,7 @@ if [[ "$variant" == "amira-chat" ]]; then
     chat_stub stub
     response="$(docker exec "$web" curl -gsS -D - -H 'X-Amira-Chat-Proxy: forged' \
         -H 'X-Real-IP: 203.0.113.9' -H 'Cookie: omeka=session' \
+        -e 'http://127.0.0.1/s/a/dre-search?q=searched+words' \
         'http://127.0.0.1/chat/widget.js?probe=1' || true)"
     grep -q '^HTTP/1.1 200' <<< "$response" && echo "    ok  proxied over verified TLS (200)" || fail "not proxied: $response"
     grep -qF 'uri=/chat/widget.js?probe=1 ' <<< "$response" && echo "    ok  path and query unchanged, *.js included" \
@@ -633,6 +635,8 @@ if [[ "$variant" == "amira-chat" ]]; then
         || fail "X-Real-IP was not overwritten with the client address: $response"
     grep -qF 'cookie=[]' <<< "$response" && echo "    ok  Omeka's cookie withheld" \
         || fail "the site's cookie reached the model machine: $response"
+    grep -qF 'referer=[]' <<< "$response" && echo "    ok  address of the open page withheld" \
+        || fail "the address of the open page reached the model machine: $response"
     grep -qi '^x-accel-buffering: no' <<< "$response" && echo "    ok  X-Accel-Buffering passed on" \
         || fail "X-Accel-Buffering did not reach the client, so the TLS nginx in front would buffer answers: $response"
     grep -qi '^x-content-type-options: nosniff' <<< "$response" && echo "    ok  server-level security headers kept" \
