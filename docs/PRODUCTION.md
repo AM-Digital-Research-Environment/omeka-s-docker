@@ -463,9 +463,9 @@ Before you turn it on:
 - **Visits counted inside Omeka** miss the reused pages. Matomo
   ([ANALYTICS.md](ANALYTICS.md)) counts in the browser and is not affected.
 - **The gain depends on your traffic.** It is the share of page views that repeat
-  within the time you set: on the reference site at most 19% of the requests PHP
-  answers at 60 seconds, because the data behind its charts is marked private and
-  stays out.
+  within the time you set: on the reference site about a fifth of all page
+  requests at 60 seconds, and a third while crawlers are busy. The data behind its
+  charts is marked private and stays out.
 
 ### Disk housekeeping
 
