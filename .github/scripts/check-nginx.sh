@@ -43,7 +43,9 @@
 #                  stand-in answers for Omeka to test the page cache: off by
 #                  default; with PAGE_CACHE_SECONDS only a page php allowed is
 #                  reused, for as long as php said, and never for a request
-#                  with a cookie, a key, a range or another format in mind.
+#                  with a cookie, a key, a range or another format in mind; and
+#                  the FRAME_ANCESTORS rule, which gives way only to a page
+#                  php lets any website embed.
 #   amira-chat     with the model machine unreachable, /chat/ answers 502 and
 #                  nginx still starts; with a stand-in it proxies over verified
 #                  TLS with the path unchanged, the token and the visitor's
@@ -794,6 +796,7 @@ if [[ "$variant" == "analytics" ]]; then
         'if (isset($_GET["allow"])) { header("X-Accel-Expires: " . $_GET["allow"]); }' \
         'if (isset($_GET["cookie"])) { header("Set-Cookie: probe=1"); }' \
         'if (isset($_GET["to"])) { header("Location: /elsewhere", true, 302); }' \
+        'if (isset($_GET["csp"])) { header("Content-Security-Policy: " . $_GET["csp"]); }' \
         'echo "<html><head></head><body>run=", hrtime(true), " since=", $_SERVER["HTTP_IF_MODIFIED_SINCE"] ?? "", "</body></html>";' \
         > "$workdir/omeka-code/index.php"
     chmod -R a+rX "$workdir/omeka-code"
@@ -855,6 +858,23 @@ if [[ "$variant" == "analytics" ]]; then
     for container in "$web" "$web_cache"; do
         response="$(docker exec "$container" curl -gsS -b probe=1 -H 'If-Modified-Since: probe-date' "http://127.0.0.1/s/a/since" || true)"
         grep -qF 'since=probe-date' <<< "$response" || fail "If-Modified-Since did not reach php: $response"
+    done
+
+    echo "==> Pages any website may embed"
+    # ?csp= is the policy php sends: "frame-ancestors *;" is what DRE
+    # Visualizations' /dre-embed pages carry. nginx's own rule must be gone
+    # there, from a reused page as well, and stand everywhere else.
+    own="^content-security-policy: frame-ancestors 'self'$"
+    any='^content-security-policy: frame-ancestors [*];$'
+    for container in "$web" "$web_cache" "$web_cache"; do
+        h="$(headers "$container" 'http://127.0.0.1/s/a/embed?allow=60&csp=frame-ancestors%20*;')"
+        expect_header "php's permission is sent" "$h" "$any"
+        expect_no_header "nginx's rule is not" "$h" "$own"
+    done
+    expect_header "the last of these was a reused page" "$h" '^x-page-cache: HIT$'
+    for policy in '' 'frame-ancestors%20*.example.org;' "frame-ancestors%20*;%20default-src%20'self'" "default-src%20'self'"; do
+        h="$(headers "$web" "http://127.0.0.1/s/a/other?csp=$policy")"
+        expect_header "nginx's rule stands beside '$policy'" "$h" "$own"
     done
 fi
 
